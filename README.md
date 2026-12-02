@@ -1,6 +1,6 @@
 # Meeting Transcriber
 
-A native app, written in Rust, that writes down your meetings as they happen. It is made for the Mac and also runs on [Windows and Linux](#windows-and-linux). Everything runs on your own computer, and no audio leaves it.
+A native app, written in Rust, that writes down your meetings as they happen. It is made for the Mac and also runs on [Windows and Linux](#windows-and-linux). By default everything runs on your own computer, and no audio leaves it. If you choose [DeepSeek speech recognition](#deepseek-speech-recognition-optional) in Settings (it is off unless you do), the audio is uploaded to DeepSeek to be transcribed.
 
 > [!WARNING]
 > **Linux is untested; Windows is new.** The Mac build is the one in daily use. The Windows build has been installed and run on a real PC (the installer, the Start menu entry and uninstalling work), but it is much newer and less used, so recording, dictation, the tray and pasting may still have problems there. The Linux build compiles and passes its unit tests in CI, but nobody has run it on a Linux desktop yet. Please [open an issue](https://github.com/PatrickSun93/meeting-transcriber/issues) if something does not work.
@@ -14,7 +14,7 @@ A native app, written in Rust, that writes down your meetings as they happen. It
 - **Import a recording**: a Teams or Zoom video, or any audio file, is transcribed with its speakers told apart (Speaker 1, Speaker 2, …, renamed with a click). See [Import a recording](#import-a-recording).
 - **Screenshots**: press ⌘⇧2 (Ctrl+Shift+2 on Windows and Linux) in any app, drag over what to keep or click a window, and it is copied and saved next to the open meeting, with a line in its notes. See [Screenshots and screen recording](#screenshots-and-screen-recording).
 
-Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) running on the Mac's GPU (Metal; on Windows and Linux the graphics card, with Vulkan or, on NVIDIA cards, CUDA, else the processor). It uses the `large-v3-turbo` model by default.
+Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) running on the Mac's GPU (Metal; on Windows and Linux the graphics card, with Vulkan or, on NVIDIA cards, CUDA, else the processor). It uses the `large-v3-turbo` model by default. Instead of Whisper, DeepSeek's speech recognition can transcribe over the internet ([optional](#deepseek-speech-recognition-optional)).
 
 ```
  microphone ──► Me ─────┐
@@ -287,11 +287,24 @@ Open **Settings** at the bottom of the sidebar. The app remembers your choices i
 | Model | Every model with its size and whether it is downloaded: **Use**, **Download** (with Cancel), **Delete** and **Show in Finder** (Explorer, or the file manager). **Large v3 Turbo** is the best balance on M-series Macs. **Large v3** (1031 MB) is more accurate but slower. **Small** and **Base** are faster but less accurate. The status line shows "Whisper N× real time", and anything below 1 keeps up live. Models can't be switched while recording. |
 | Models folder | Where models are stored. When you pick a new folder, the app offers to move the downloaded models there. If the app quits during the move, it finishes the move the next time it starts, and models not moved yet are still used from the old folder. Half-copied or half-downloaded files (`*.bin.part`) are deleted at startup. |
 | Meetings folder | Where meetings are saved and listed from. |
-| Language | **Auto-detect** handles mixed languages. Picking one language makes short phrases more reliable. |
+| Speech recognition | **Whisper (on this computer)**, the default, or **DeepSeek (over the internet)**, which uploads the audio (`asr_engine`: `whisper` or `deepseek`), with its **API key** (`deepseek_api_key`). See [DeepSeek speech recognition](#deepseek-speech-recognition-optional). Can't be changed while recording. |
+| Language | **Auto-detect** handles mixed languages. Picking one language makes short phrases more reliable. Not used by DeepSeek, which finds the language itself. |
 | Me / Others | Turn off a source you don't need. |
 | Remove speaker echo | See above. |
 | Dictation | On or off, **Paused**, the hotkey (Right Option, Command, Control or Shift on the Mac; Right Ctrl, Alt, Windows/Super or Shift elsewhere; F13–F20, or **Record keys…** for any other key or combination: hold it, then let go (on Windows a combination's keys are kept from the app in front while held); on Wayland the desktop's shortcut), language, an optional initial prompt (names, simplified Chinese, …), paste automatically, sounds, keep recordings and their folder, the shortest and longest clip, clean-up (service, URL, model, API key, timeout; see [Dictation](#dictation)), and **Open at login**. |
 | Screenshots | **Hotkeys**, each with **Record keys…** (any combination), **Reset** and **Off** (saved as `off`): **Screenshot** (`capture_hotkey`; ⌘⇧2 on the Mac, Ctrl+Shift+2 elsewhere), and, off at first, **Scrolling screenshot** (`scroll_hotkey`), **Screen recording** (`record_hotkey`) and **Pin** (`pin_hotkey`). Each opens the same overlay with its own main action (what Enter and a double-click do; its button stands out, and all the others are still there); the screen recording hotkey, like any capture hotkey, also stops a recording. Two capture hotkeys with the same keys, or one that is the dictation hotkey, are warned about (and in `doctor`); of two the same, only the first in this list works. **Enter, a double-click and Copy** (`screenshot_action`): `copy_and_save` (at first), `copy` (only the clipboard: no file, no line in the notes), `save` or `pin`. **Countdown** (`capture_delay`): none, 3, 5 or 10 seconds before the screen is taken, shown in a small window at the top of the screen and in the menu bar or tray; the hotkey (or the menu item) again cancels it. **Where they go**: into the open meeting (`capture_into_meeting`, on at first; off, files always go to the folders, and only the 📷 above the notes still puts one into its meeting), the **Screenshots folder** (`screenshots_dir`) and **Screen recordings folder** (`recordings_dir`; both empty for `Screenshots` and `Recordings` in the meetings folder). **Drawing**: the tool the overlay opens with (`draw_tool`, none at first); each tool keeps the colour and size it was last used with (`draw_style`, e.g. `pen:blue:large`), **Reset** puts them back. **Scrolling screenshot**: the **Step** of each turn of the wheel at first (`scroll_step`: `small`, a quarter of the area; `normal`, half; `large`, three quarters) and the **Longest picture** (`scroll_max_height`, 30,000 pixels at first, from 2,000 to 60,000). **Screen recording**: the computer's sound (`record_computer_sound`) and the microphone (`record_microphone`), both on at first; **With the pointer** (`record_cursor`, on); **Frames a second** (`record_fps`: 15, 30 or 60; 30 at first); **Quality** (`record_quality`: `low`, half the bitrate; `normal`; `high`, twice) on Windows only, since the Mac's recording output picks its own bitrate and has no setting for it. |
+
+## DeepSeek speech recognition (optional)
+
+Instead of Whisper on your computer, [DeepSeek's speech recognition](https://api-docs.deepseek.com/zh-cn/guides/asr/) can turn speech into text: **Settings → Recognition & audio → Speech recognition → DeepSeek (over the internet)**. It is off unless you choose it.
+
+- **What leaves your computer**: every piece of speech the app transcribes, from meetings (Me and Others), dictations and imported recordings, is uploaded to `https://api.deepseek.com/v1/tools/asr` as it is recorded, as 16 kHz WAV audio. Stretches with no speech are not sent. Notes, screenshots and transcripts are not sent. DeepSeek's own terms apply to what it receives.
+- **API key**: create one at [platform.deepseek.com](https://platform.deepseek.com). Enter it under **API key** (it is saved in `settings.txt` in plain text; `meeting-transcriber settings` prints it as `(set)`), or leave that empty and set `DEEPSEEK_API_KEY`. On the Mac, an app opened from the Dock or Finder does not see variables set in a terminal: run `launchctl setenv DEEPSEEK_API_KEY …` and reopen the app (it lasts until the Mac restarts), or start the app from that terminal. `meeting-transcriber doctor` says which key is used, never the key.
+- **Differences from Whisper**: there is no live text while someone speaks; each line appears about two seconds after a pause (a live preview would upload every sentence again each second). The language setting and dictation's initial prompt are not used: DeepSeek finds the language itself. It writes what was said, filler words (uh, um, 啊) included; for dictation, [clean-up](#dictation) can take them out. A request holds at most 120 seconds: meetings and imports are cut at pauses well before that, and a longer dictation is cut at its quietest moment and its parts sent at once.
+- **When it fails**: a request that meets a network error, a busy service (429) or a server error (5xx) is tried again twice. A piece of a meeting that still fails stays in the transcript, at its time, as `[Not transcribed: why]`, and a message says so. A failed dictation says why; its recording is in the dictation recordings folder (when **Keep recordings** is on). An imported recording keeps going past a failed piece, which gets the same line; three failures in a row stop it. A refused key says so (DeepSeek's message, which repeats part of the key, is not shown or logged).
+- **Cost**: DeepSeek charges by the hour of audio; see its pricing page.
+
+From the command line, `meeting-transcriber transcribe --engine deepseek …` uses it for one run (see [Transcribe recordings](#transcribe-recordings)).
 
 ## Screenshots and screen recording
 
@@ -335,7 +348,7 @@ The same binary transcribes WAV files from the command line, with the same speak
 meeting-transcriber transcribe --file "Weekly sync.mp4" --save
 ```
 
-`--model` accepts a model id (`large-v3-turbo-q5_0`, `base`, …) or a path to a `ggml-*.bin` file. `--language` accepts a code such as `en` or `zh`.
+`--model` accepts a model id (`large-v3-turbo-q5_0`, `base`, …) or a path to a `ggml-*.bin` file. `--language` accepts a code such as `en` or `zh`. `--engine whisper` or `--engine deepseek` picks the speech recognition (the setting when left out); `deepseek` uploads the audio ([DeepSeek speech recognition](#deepseek-speech-recognition-optional)).
 
 On Linux, `meeting-transcriber dictate start|stop|toggle` starts and stops dictation in the running app (see [Linux](#linux-1) under Dictation).
 
@@ -401,6 +414,7 @@ CI builds and tests the app on an Apple Silicon runner, and attaches a zipped `.
 | `src/chunker.rs` | Splits speech at pauses; sends live partials |
 | `src/session.rs` | Connects the sources, chunkers and transcriber; silences Me while dictating |
 | `src/transcriber.rs` | Whisper engine and job queue (dictation first, then finals; stale partials dropped) |
+| `src/deepseek.rs` | DeepSeek speech recognition over the internet (optional): 16-bit WAV upload, parts of at most 115 s cut at pauses, retries |
 | `src/vad.rs` | Speech detection (Silero VAD through whisper.cpp): pieces of a meeting with too little speech are not transcribed |
 | `src/dictation/` | Hold-to-talk dictation: recorder and finisher threads, hotkey names, the recordings archive, the language-model clean-up |
 | `src/transcript.rs` | Transcript, live previews, echo filter, hallucination filter |

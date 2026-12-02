@@ -29,6 +29,10 @@ meeting-transcriber keys --once --json # ask the user to hold a key or combinati
   `capture_hotkey`, `scroll_hotkey`, `record_hotkey`, `pin_hotkey`). It
   needs the user to press keys. It does not work on Wayland, where apps
   can't see the keyboard.
+- `doctor`'s `speech_recognition` is `whisper` (on the computer, the
+  default) or `deepseek` (audio uploaded to DeepSeek); `deepseek_key` says
+  where its key comes from, or `missing`. API keys are never printed:
+  `settings` shows them as `(set)`.
 - `settings set KEY VALUE` checks the value before saving. A running app
   keeps its own copy: tell the user to quit and reopen it afterwards.
 
