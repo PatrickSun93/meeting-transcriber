@@ -218,22 +218,23 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
-/// A JSON value, as far as the replies need: strings, arrays and objects;
-/// numbers, true, false and null are not looked at.
+/// A JSON value, as far as the replies need: strings, true and false,
+/// arrays and objects; numbers and null are not looked at.
 #[derive(Debug, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Str(String),
+    Bool(bool),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
     Other,
 }
 
 impl Json {
-    fn parse(s: &str) -> Option<Json> {
+    pub(crate) fn parse(s: &str) -> Option<Json> {
         Parser { s: s.as_bytes(), i: 0 }.value()
     }
 
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
@@ -247,7 +248,14 @@ impl Json {
         }
     }
 
-    fn str(&self) -> Option<&str> {
+    pub(crate) fn bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
@@ -376,7 +384,11 @@ impl Parser<'_> {
                 {
                     self.i += 1;
                 }
-                (self.i > start).then_some(Json::Other)
+                match &self.s[start..self.i] {
+                    b"true" => Some(Json::Bool(true)),
+                    b"false" => Some(Json::Bool(false)),
+                    token => (!token.is_empty()).then_some(Json::Other),
+                }
             }
         }
     }

@@ -4,11 +4,22 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use crossbeam_channel::Receiver;
+
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use super::{App, Folder, LANGUAGES, format_size, language_name, platform, theme};
+use crate::deepseek;
 use crate::models::{self, MODELS, ModelInfo};
-use crate::settings;
+use crate::settings::{self, Choice as _, Recognizer};
+
+/// DeepSeek's balance for one key: being asked for, then the answer.
+pub(super) struct BalanceCheck {
+    /// The key it was asked with: another key asks again.
+    key: String,
+    asking: Option<Receiver<Result<deepseek::Balance, String>>>,
+    answer: Option<Result<deepseek::Balance, String>>,
+}
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
@@ -170,6 +181,12 @@ impl App {
             });
         }
         self.cuda_addon_row(ui);
+        if self.recognizer == Recognizer::DeepSeek {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Speech recognition is set to DeepSeek (Recognition & audio, below): Whisper models are not used now.",
+            );
+        }
         if self.recording() {
             ui.colored_label(ui.visuals().warn_fg_color, "Stop recording to switch models.");
         }
@@ -193,7 +210,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(model.label).strong());
                     if in_use {
-                        theme::pill(ui, "In use", theme::accent(ui));
+                        let label = match self.recognizer {
+                            Recognizer::Whisper => "In use",
+                            Recognizer::DeepSeek => "Selected",
+                        };
+                        theme::pill(ui, label, theme::accent(ui));
                     }
                 });
                 ui.weak(match size {
@@ -436,6 +457,11 @@ impl App {
     fn recognition_card(&mut self, ui: &mut Ui) {
         theme::card_title(ui, "Recognition & audio");
         let recording = self.recording();
+        ui.add_enabled_ui(!recording, |ui| self.recognizer_choice(ui));
+        if recording {
+            ui.weak("Stop recording to change the speech recognition.");
+        }
+        ui.add_space(6.0);
         ui.add_enabled_ui(!recording, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Default language");
@@ -462,6 +488,137 @@ impl App {
             "When the meeting plays through speakers, your mic hears the others too. \
              This drops your lines that repeat what Others just said. Not needed with headphones.",
         );
+    }
+
+    /// Whisper here or DeepSeek over the internet, with what that means
+    /// and DeepSeek's key.
+    fn recognizer_choice(&mut self, ui: &mut Ui) {
+        let before = self.recognizer;
+        ui.horizontal(|ui| {
+            ui.label("Speech recognition");
+            egui::ComboBox::from_id_salt("recognizer")
+                .selected_text(self.recognizer.label())
+                .show_ui(ui, |ui| {
+                    for choice in Recognizer::ALL {
+                        ui.selectable_value(&mut self.recognizer, *choice, choice.label());
+                    }
+                });
+        });
+        if self.recognizer != before {
+            self.change_recognizer();
+        }
+        match self.recognizer {
+            Recognizer::Whisper => {
+                ui.weak(format!(
+                    "Whisper runs on {}: no audio leaves it.",
+                    platform::THIS_COMPUTER
+                ));
+            }
+            Recognizer::DeepSeek => {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "The audio of meetings, dictations and imported recordings is uploaded to DeepSeek \
+                     (api.deepseek.com) to be transcribed, as it is recorded.",
+                );
+                let typing = ui
+                    .horizontal(|ui| {
+                        ui.label("API key");
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.deepseek_key)
+                                .password(true)
+                                .hint_text(format!("or set {}", deepseek::KEY_ENV))
+                                .desired_width(320.0),
+                        );
+                        if edit.lost_focus() {
+                            self.change_recognizer();
+                        }
+                        edit.has_focus()
+                    })
+                    .inner;
+                if !typing {
+                    self.balance_row(ui);
+                }
+                let from_env = !deepseek::api_key("").is_empty();
+                ui.weak(if !self.deepseek_key.trim().is_empty() {
+                    "The key is saved in the settings file, in plain text.".to_string()
+                } else if from_env {
+                    format!("Using the key in {}.", deepseek::KEY_ENV)
+                } else {
+                    "No key yet: create one at platform.deepseek.com.".to_string()
+                });
+                ui.weak(
+                    "DeepSeek finds the language itself: the language below and dictation's prompt are not used. \
+                     Lines appear when a sentence ends, not while it is spoken. Up to 120 s go in one request; \
+                     longer dictations are cut at a pause.",
+                );
+            }
+        }
+    }
+
+    /// What is left on the DeepSeek account, asked for when Settings shows
+    /// it (and again with Refresh, or another key).
+    fn balance_row(&mut self, ui: &mut Ui) {
+        let key = deepseek::api_key(&self.deepseek_key);
+        if key.is_empty() {
+            return;
+        }
+        if self.deepseek_balance.as_ref().is_none_or(|b| b.key != key) {
+            self.check_balance(key);
+        }
+        let Some(check) = &mut self.deepseek_balance else {
+            return;
+        };
+        if let Some(asking) = &check.asking
+            && let Ok(answer) = asking.try_recv()
+        {
+            check.answer = Some(answer);
+            check.asking = None;
+        }
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            ui.label("Balance");
+            match (&check.asking, &check.answer) {
+                (Some(_), _) | (None, None) => {
+                    ui.spinner();
+                }
+                (None, Some(Ok(balance))) => {
+                    ui.label(balance.summary());
+                }
+                (None, Some(Err(why))) => {
+                    ui.weak(format!("could not be read: {why}"));
+                }
+            }
+            if check.asking.is_none() {
+                refresh = ui.small_button("Refresh").clicked();
+            }
+        });
+        if let Some(Ok(balance)) = &check.answer
+            && !balance.available
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Nothing left: DeepSeek refuses to transcribe until the account is topped up (platform.deepseek.com).",
+            );
+        }
+        if refresh {
+            let key = check.key.clone();
+            self.check_balance(key);
+        }
+    }
+
+    fn check_balance(&mut self, key: String) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = self.ctx.clone();
+        let k = key.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(deepseek::balance(&k).map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+        self.deepseek_balance = Some(BalanceCheck {
+            key,
+            asking: Some(rx),
+            answer: None,
+        });
     }
 
     fn about_card(&mut self, ui: &mut Ui) {

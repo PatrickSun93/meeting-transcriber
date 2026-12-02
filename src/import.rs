@@ -228,7 +228,7 @@ pub fn transcribe_file(
     tell_speakers: bool,
     cancel: Arc<AtomicBool>,
     mut stage: impl FnMut(Stage),
-    mut recognize: impl FnMut(&[f32]) -> Result<Recognized>,
+    recognize: impl FnMut(&[f32]) -> Result<Recognized>,
 ) -> Result<(Vec<Line>, f32)> {
     let audio = crate::media::decode(path, tracks, &cancel, |seconds| stage(Stage::Reading { seconds }))?;
     let duration = audio.len() as f32 / SAMPLE_RATE as f32;
@@ -246,12 +246,30 @@ pub fn transcribe_file(
     };
     let pieces = chunks(&audio, turns.as_deref());
     drop(audio);
+    let lines = recognize_pieces(pieces, &cancel, stage, recognize)?;
+    Ok((lines, duration))
+}
+
+/// Failures in a row that stop an import: the service or the engine is
+/// down, not one piece unlucky.
+const FAILURES_IN_A_ROW: usize = 3;
+
+/// The pieces' lines. A piece that fails becomes a line that says so
+/// (`transcript::not_transcribed`), so the gap shows in the meeting;
+/// `FAILURES_IN_A_ROW` of them end the import with the last error.
+fn recognize_pieces(
+    pieces: Vec<(Option<usize>, Chunk)>,
+    cancel: &AtomicBool,
+    mut stage: impl FnMut(Stage),
+    mut recognize: impl FnMut(&[f32]) -> Result<Recognized>,
+) -> Result<Vec<Line>> {
     let total_seconds: f32 = pieces
         .iter()
         .map(|(_, c)| c.samples.len() as f32 / SAMPLE_RATE as f32)
         .sum();
     let mut done_seconds = 0.0;
     let mut lines = Vec::new();
+    let mut failures = 0;
     for (speaker, chunk) in pieces {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
@@ -260,20 +278,38 @@ pub fn transcribe_file(
             done_seconds,
             total_seconds,
         });
-        let recognized = recognize(&chunk.samples)?;
+        let result = recognize(&chunk.samples);
         done_seconds += chunk.samples.len() as f32 / SAMPLE_RATE as f32;
-        if let Some(text) = clean_text(&recognized.text) {
-            lines.push(Line {
-                speaker: Speaker::Others,
-                start: chunk.start,
-                end: chunk.end(),
-                text,
-                language: recognized.language,
-                who: speaker.map(speaker_name),
-            });
+        let line = |text, language| Line {
+            speaker: Speaker::Others,
+            start: chunk.start,
+            end: chunk.end(),
+            text,
+            language,
+            who: speaker.map(speaker_name),
+        };
+        match result {
+            Ok(recognized) => {
+                failures = 0;
+                if let Some(text) = clean_text(&recognized.text) {
+                    lines.push(line(text, recognized.language));
+                }
+            }
+            Err(e) => {
+                failures += 1;
+                if failures >= FAILURES_IN_A_ROW {
+                    return Err(e);
+                }
+                let why = format!("{e:#}");
+                eprintln!(
+                    "import: the piece at {} was not transcribed: {why}",
+                    crate::transcript::format_time(chunk.start)
+                );
+                lines.push(line(crate::transcript::not_transcribed(&why), None));
+            }
         }
     }
-    Ok((lines, duration))
+    Ok(lines)
 }
 
 /// The meeting for an imported recording: named after the file, dated
@@ -422,6 +458,62 @@ mod tests {
         assert!((c[2].1.start - (6.0 - PAD)).abs() < 0.01, "{}", c[2].1.start);
         // Without turns, nobody is named.
         assert!(chunks(&audio, None).iter().all(|(s, _)| s.is_none()));
+    }
+
+    fn piece(start: f32) -> (Option<usize>, Chunk) {
+        let chunk = Chunk {
+            utterance: 0,
+            kind: crate::chunker::ChunkKind::Final,
+            start,
+            samples: tone(2.0),
+        };
+        (Some(0), chunk)
+    }
+
+    #[test]
+    fn a_failed_piece_shows_and_the_rest_go_on() {
+        let pieces = vec![piece(0.0), piece(10.0), piece(20.0)];
+        let mut calls = 0;
+        let lines = recognize_pieces(
+            pieces,
+            &AtomicBool::new(false),
+            |_| {},
+            |_| {
+                calls += 1;
+                if calls == 2 {
+                    bail!("DeepSeek answered 503")
+                }
+                Ok(Recognized {
+                    text: format!("piece {calls}"),
+                    language: None,
+                })
+            },
+        )
+        .unwrap();
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["piece 1", "[Not transcribed: DeepSeek answered 503]", "piece 3"]
+        );
+        assert_eq!((lines[1].start, lines[1].end), (10.0, 12.0));
+        assert_eq!(lines[1].who.as_deref(), Some("Speaker 1"));
+    }
+
+    #[test]
+    fn failures_in_a_row_stop_the_import() {
+        let pieces = (0..5).map(|i| piece(i as f32 * 10.0)).collect();
+        let mut calls = 0;
+        let result = recognize_pieces(
+            pieces,
+            &AtomicBool::new(false),
+            |_| {},
+            |_| {
+                calls += 1;
+                bail!("the transcriber stopped")
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "the transcriber stopped");
+        assert_eq!(calls, FAILURES_IN_A_ROW);
     }
 
     #[test]
