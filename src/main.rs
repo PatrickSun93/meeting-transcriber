@@ -8,10 +8,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
+use meeting_transcriber::deepseek::{self, DeepSeekEngine};
 use meeting_transcriber::media::{self, Tracks};
 use meeting_transcriber::models::{self, DEFAULT_MODEL, ModelInfo};
-use meeting_transcriber::settings::Settings;
-use meeting_transcriber::transcriber::{SpeechToText as _, WhisperEngine};
+use meeting_transcriber::settings::{Choice as _, Recognizer, Settings};
+use meeting_transcriber::transcriber::{SpeechToText, WhisperEngine};
 use meeting_transcriber::transcript::format_time;
 use meeting_transcriber::{app, cli, import, wav};
 
@@ -58,13 +59,17 @@ Meeting Transcriber
       `settings set dictation_hotkey ctrl+shift+vk:68`.
 
   meeting-transcriber transcribe [--me FILE] [--others FILE]
+                                 [--engine whisper|deepseek]
                                  [--model PATH_OR_ID] [--language CODE]
       Transcribes recordings with the same pipeline, printing each line.
       --me / --others take the microphone and meeting-audio tracks.
-      --model defaults to the downloaded large-v3-turbo-q5_0 model.
-      --language defaults to auto-detect (e.g. en, zh).
+      --engine defaults to the asr_engine setting. deepseek uploads the
+      audio to DeepSeek, with the key from Settings or DEEPSEEK_API_KEY.
+      --model (Whisper) defaults to the downloaded large-v3-turbo-q5_0.
+      --language (Whisper) defaults to auto-detect (e.g. en, zh).
 
   meeting-transcriber transcribe --file FILE [--no-speakers] [--save]
+                                 [--engine whisper|deepseek]
                                  [--model PATH_OR_ID] [--language CODE]
       Transcribes one recording (a Teams or Zoom video: MP4, MOV, M4A,
       MP3, WAV, FLAC, MKV), its voices told apart as Speaker 1, 2, …
@@ -209,18 +214,11 @@ fn run_dictate(_args: &[String]) -> Result<()> {
 fn transcribe_file(
     file: &Path,
     tracks: Tracks,
-    model_path: &Path,
+    engine: &mut dyn SpeechToText,
     language: Option<&str>,
     speakers: bool,
     save_to: Option<&Settings>,
 ) -> Result<()> {
-    let loading = Instant::now();
-    let mut engine = WhisperEngine::load(model_path)?;
-    eprintln!(
-        "Loaded {} in {:.1}s",
-        model_path.display(),
-        loading.elapsed().as_secs_f32()
-    );
     let started = Instant::now();
     let mut last = None;
     let (lines, duration) = import::transcribe_file(
@@ -258,6 +256,38 @@ fn transcribe_file(
     Ok(())
 }
 
+/// Whisper with `model` (an id or a path; the default model if None), or
+/// DeepSeek with the key from Settings or the environment.
+fn load_engine(recognizer: Recognizer, model: Option<String>, settings: &Settings) -> Result<Box<dyn SpeechToText>> {
+    if recognizer == Recognizer::DeepSeek {
+        if model.is_some() {
+            bail!("--model is for Whisper; DeepSeek has its own");
+        }
+        eprintln!("Transcribing with DeepSeek: the audio is uploaded to {}", deepseek::URL);
+        return Ok(Box::new(DeepSeekEngine::new(&deepseek::api_key(
+            &settings.deepseek_api_key,
+        ))?));
+    }
+    let model_path = match model {
+        Some(m) => ModelInfo::by_id(&m).map_or_else(|| PathBuf::from(&m), |info| info.path()),
+        None => DEFAULT_MODEL.path(),
+    };
+    if !model_path.is_file() {
+        bail!(
+            "model not found at {}. Download it from the app, or pass --model /path/to/ggml-model.bin",
+            model_path.display()
+        );
+    }
+    let loading = Instant::now();
+    let engine = WhisperEngine::load(&model_path)?;
+    eprintln!(
+        "Loaded {} in {:.1}s",
+        model_path.display(),
+        loading.elapsed().as_secs_f32()
+    );
+    Ok(Box::new(engine))
+}
+
 fn run_transcribe(args: &[String]) -> Result<()> {
     let mut me = None;
     let mut others = None;
@@ -266,6 +296,7 @@ fn run_transcribe(args: &[String]) -> Result<()> {
     let mut save = false;
     let mut model = None;
     let mut language = None;
+    let mut engine = None;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().with_context(|| format!("{flag} needs a value"));
@@ -277,6 +308,7 @@ fn run_transcribe(args: &[String]) -> Result<()> {
             "--save" => save = true,
             "--model" => model = Some(value()?.clone()),
             "--language" => language = Some(value()?.clone()),
+            "--engine" => engine = Some(value()?.clone()),
             other => bail!("unknown option {other:?}\n\n{USAGE}"),
         }
     }
@@ -295,23 +327,18 @@ fn run_transcribe(args: &[String]) -> Result<()> {
     let settings = Settings::load();
     models::set_configured_dir(settings.models_dir_path());
     models::set_move_source(settings.models_move_from_path());
-    let model_path = match model {
-        Some(m) => ModelInfo::by_id(&m).map_or_else(|| PathBuf::from(&m), |info| info.path()),
-        None => DEFAULT_MODEL.path(),
+    let recognizer = match engine.as_deref() {
+        None => settings.recognizer,
+        Some(id) => Recognizer::from_id(id).with_context(|| format!("--engine is whisper or deepseek, not {id:?}"))?,
     };
-    if !model_path.is_file() {
-        bail!(
-            "model not found at {}. Download it from the app, or pass --model /path/to/ggml-model.bin",
-            model_path.display()
-        );
-    }
+    let mut engine = load_engine(recognizer, model, &settings)?;
 
     if let Some(file) = file {
         let tracks = Tracks::for_file(&file, &settings.meetings_dir_path());
         return transcribe_file(
             &file,
             tracks,
-            &model_path,
+            engine.as_mut(),
             language.as_deref(),
             speakers,
             save.then_some(&settings),
@@ -323,17 +350,9 @@ fn run_transcribe(args: &[String]) -> Result<()> {
     let others = others.map(read).transpose()?;
     let audio_seconds = me.iter().chain(&others).map(|t| t.len()).max().unwrap_or(0) as f32 / 16_000.0;
 
-    let loading = Instant::now();
-    let mut engine = WhisperEngine::load(&model_path)?;
-    eprintln!(
-        "Loaded {} in {:.1}s",
-        model_path.display(),
-        loading.elapsed().as_secs_f32()
-    );
-
     let started = Instant::now();
     let transcript = wav::transcribe_tracks(
-        &mut engine,
+        engine.as_mut(),
         me.as_deref(),
         others.as_deref(),
         language.as_deref(),

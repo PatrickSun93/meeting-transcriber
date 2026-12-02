@@ -94,6 +94,28 @@ pub fn doctor() -> Report {
     );
 
     // Meetings.
+    r.fact("speech_recognition", settings.recognizer.id());
+    let deepseek_key = crate::deepseek::api_key(&settings.deepseek_api_key);
+    r.fact(
+        "deepseek_key",
+        if !settings.deepseek_api_key.trim().is_empty() {
+            "set in settings".to_string()
+        } else if !deepseek_key.is_empty() {
+            format!(
+                "from {} (here; the app sees it only if started with it)",
+                crate::deepseek::KEY_ENV
+            )
+        } else {
+            "missing".to_string()
+        },
+    );
+    if settings.recognizer == Recognizer::DeepSeek && deepseek_key.is_empty() {
+        r.problems.push(format!(
+            "Speech recognition is set to DeepSeek, but there is no API key: nothing can be transcribed until \
+             one is entered in Settings > Recognition (or {} is set for the app).",
+            crate::deepseek::KEY_ENV
+        ));
+    }
     let model = ModelInfo::by_id(&settings.model);
     r.fact("model", settings.model.clone());
     let models_dir = models::models_dir();
@@ -111,7 +133,7 @@ pub fn doctor() -> Report {
         None => r
             .problems
             .push(format!("The model setting {:?} is not a known model.", settings.model)),
-        Some(m) if !m.is_downloaded() => r.problems.push(format!(
+        Some(m) if !m.is_downloaded() && settings.recognizer == Recognizer::Whisper => r.problems.push(format!(
             "The model {} is not downloaded to {}: nothing can be transcribed until it is (download it in Settings).",
             m.id,
             models_dir.display()

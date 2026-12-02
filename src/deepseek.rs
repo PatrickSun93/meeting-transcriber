@@ -556,6 +556,31 @@ mod tests {
         assert_eq!(text, "Hello. World.你好。再见。Bye");
     }
 
+    /// A real request, not run by default (`cargo test -- --ignored
+    /// deepseek`): the whole file at `DEEPSEEK_TEST_WAV` in one call, as a
+    /// long dictation is, with the key in `DEEPSEEK_API_KEY`.
+    #[test]
+    #[ignore = "uploads audio to DeepSeek"]
+    fn real_request_with_a_recording() {
+        let path = std::env::var("DEEPSEEK_TEST_WAV").expect("set DEEPSEEK_TEST_WAV to a recording");
+        let audio = crate::wav::read_wav(std::path::Path::new(&path)).unwrap();
+        let mut engine = DeepSeekEngine::new(&api_key("")).unwrap();
+        let p = parts(&audio);
+        eprintln!(
+            "{:.1} s in {} part(s): {:?} s",
+            audio.len() as f32 / RATE as f32,
+            p.len(),
+            p.iter()
+                .map(|r| format!("{:.1}–{:.1}", r.start as f32 / RATE as f32, r.end as f32 / RATE as f32))
+                .collect::<Vec<_>>()
+        );
+        let started = std::time::Instant::now();
+        let text = engine.transcribe(&audio, None).unwrap().text;
+        eprintln!("{:.1} s: {text}", started.elapsed().as_secs_f32());
+        assert!(!text.trim().is_empty());
+        assert!(!text.contains("[Not transcribed"), "{text}");
+    }
+
     #[test]
     fn a_key_in_settings_comes_first() {
         assert_eq!(api_key("  sk-from-settings "), "sk-from-settings");
