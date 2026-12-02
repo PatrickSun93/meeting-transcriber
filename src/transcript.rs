@@ -48,6 +48,21 @@ impl Line {
     }
 }
 
+/// How a line starts when its speech could not be transcribed.
+pub const NOT_TRANSCRIBED: &str = "[Not transcribed";
+
+/// The text of a line standing in for speech that could not be
+/// transcribed, so the gap shows in the transcript: `[Not transcribed: why]`.
+pub fn not_transcribed(why: &str) -> String {
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why: String = why.chars().take(300).collect();
+    format!("{NOT_TRANSCRIBED}: {why}]")
+}
+
+pub fn is_not_transcribed(text: &str) -> bool {
+    text.starts_with(NOT_TRANSCRIBED)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub utterance: u64,
@@ -148,6 +163,9 @@ impl EchoFilter {
             && others.speaker == Speaker::Others
             && me.start < others.end + self.window_seconds
             && others.start < me.end + self.window_seconds
+            // Two failures at the same moment read alike but are not echo.
+            && !is_not_transcribed(&me.text)
+            && !is_not_transcribed(&others.text)
             && bigrams(&me.text).len() >= self.min_pairs
             && containment(&me.text, &others.text) >= self.threshold
     }
@@ -463,6 +481,20 @@ mod tests {
         assert!(t.add_final(0, line(Speaker::Me, 12.0, "Yes, I can see it.")));
         // Same words a minute later are a real repeat, not echo.
         assert!(t.add_final(1, line(Speaker::Me, 70.0, "Can everyone see my screen?")));
+    }
+
+    #[test]
+    fn failures_are_one_line_and_never_echo() {
+        let why = "DeepSeek answered 503:\n  busy";
+        let text = not_transcribed(why);
+        assert_eq!(text, "[Not transcribed: DeepSeek answered 503: busy]");
+        assert!(is_not_transcribed(&text));
+        assert!(!is_not_transcribed("Not transcribed, she said"));
+        assert!(not_transcribed(&"x".repeat(1000)).len() < 400);
+        let mut t = Transcript::default();
+        t.add_final(0, line(Speaker::Others, 1.0, &text));
+        assert!(t.add_final(0, line(Speaker::Me, 1.0, &text)));
+        assert_eq!(t.echo_removed, 0);
     }
 
     #[test]

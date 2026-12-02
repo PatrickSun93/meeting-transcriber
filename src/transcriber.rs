@@ -392,7 +392,34 @@ pub fn run_job(engine: &mut dyn SpeechToText, job: ChunkJob, outputs: &Sender<Ou
     }
     let result = engine.transcribe(&chunk.samples, language.as_deref());
     match (chunk.kind, result) {
-        (_, Err(e)) => Output::Error(format!("{e:#}")),
+        (ChunkKind::Partial, Err(e)) => Output::Error(format!("{e:#}")),
+        // The speech stays in the transcript as a gap that says why, not
+        // only in a message that goes away.
+        (ChunkKind::Final, Err(e)) => {
+            let why = format!("{e:#}");
+            eprintln!(
+                "transcriber: {} at {} not transcribed: {why}",
+                speaker.label(),
+                crate::transcript::format_time(chunk.start)
+            );
+            let _ = outputs.send(Output::Error(format!(
+                "Speech of {} at {} could not be transcribed: {why}",
+                speaker.label(),
+                crate::transcript::format_time(chunk.start)
+            )));
+            Output::Final {
+                speaker,
+                utterance: chunk.utterance,
+                line: Some(Line {
+                    speaker,
+                    start: chunk.start,
+                    end: chunk.end(),
+                    text: crate::transcript::not_transcribed(&why),
+                    language: None,
+                    who: None,
+                }),
+            }
+        }
         (ChunkKind::Partial, Ok(r)) => Output::Preview {
             speaker,
             utterance: chunk.utterance,
@@ -581,6 +608,43 @@ mod tests {
         }
         // No speed: Whisper did not run.
         assert!(rx.try_recv().is_err());
+    }
+
+    /// Fails every time, as a service that can't be reached does.
+    struct Broken;
+    impl SpeechToText for Broken {
+        fn transcribe(&mut self, _: &[f32], _: Option<&str>) -> Result<Recognized> {
+            anyhow::bail!("could not reach the service")
+        }
+    }
+
+    #[test]
+    fn a_failed_final_leaves_a_line_saying_so() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let Job::Chunk(chunk) = job(Speaker::Others, 7, ChunkKind::Final, 65.0) else {
+            unreachable!()
+        };
+        match run_job(&mut Broken, chunk, &tx) {
+            Output::Final {
+                speaker: Speaker::Others,
+                utterance: 7,
+                line: Some(line),
+            } => {
+                assert_eq!(line.text, "[Not transcribed: could not reach the service]");
+                assert_eq!((line.start, line.end), (65.0, 66.0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // …and a message for the window.
+        match rx.try_recv() {
+            Ok(Output::Error(e)) => assert!(e.contains("Others at 01:05"), "{e}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        // A failed preview is only a message: the final comes later.
+        let Job::Chunk(partial) = job(Speaker::Me, 8, ChunkKind::Partial, 70.0) else {
+            unreachable!()
+        };
+        assert!(matches!(run_job(&mut Broken, partial, &tx), Output::Error(_)));
     }
 
     #[test]

@@ -609,6 +609,7 @@ mod tests {
             lines: vec![
                 line(Speaker::Me, 3.0, "Hi, can you hear me?"),
                 line(Speaker::Others, 7.0, "Yes: loud and clear. **Great**"),
+                line(Speaker::Others, 9.0, "[Not transcribed: DeepSeek answered 503: busy]"),
                 line(Speaker::Me, 3725.0, "我们周五发布。"),
             ],
             extra_frontmatter: Vec::new(),
