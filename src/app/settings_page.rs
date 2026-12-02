@@ -4,12 +4,22 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use crossbeam_channel::Receiver;
+
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use super::{App, Folder, LANGUAGES, format_size, language_name, platform, theme};
 use crate::deepseek;
 use crate::models::{self, MODELS, ModelInfo};
 use crate::settings::{self, Choice as _, Recognizer};
+
+/// DeepSeek's balance for one key: being asked for, then the answer.
+pub(super) struct BalanceCheck {
+    /// The key it was asked with: another key asks again.
+    key: String,
+    asking: Option<Receiver<Result<deepseek::Balance, String>>>,
+    answer: Option<Result<deepseek::Balance, String>>,
+}
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
@@ -510,18 +520,24 @@ impl App {
                     "The audio of meetings, dictations and imported recordings is uploaded to DeepSeek \
                      (api.deepseek.com) to be transcribed, as it is recorded.",
                 );
-                ui.horizontal(|ui| {
-                    ui.label("API key");
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.deepseek_key)
-                            .password(true)
-                            .hint_text(format!("or set {}", deepseek::KEY_ENV))
-                            .desired_width(320.0),
-                    );
-                    if edit.lost_focus() {
-                        self.change_recognizer();
-                    }
-                });
+                let typing = ui
+                    .horizontal(|ui| {
+                        ui.label("API key");
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.deepseek_key)
+                                .password(true)
+                                .hint_text(format!("or set {}", deepseek::KEY_ENV))
+                                .desired_width(320.0),
+                        );
+                        if edit.lost_focus() {
+                            self.change_recognizer();
+                        }
+                        edit.has_focus()
+                    })
+                    .inner;
+                if !typing {
+                    self.balance_row(ui);
+                }
                 let from_env = !deepseek::api_key("").is_empty();
                 ui.weak(if !self.deepseek_key.trim().is_empty() {
                     "The key is saved in the settings file, in plain text.".to_string()
@@ -537,6 +553,72 @@ impl App {
                 );
             }
         }
+    }
+
+    /// What is left on the DeepSeek account, asked for when Settings shows
+    /// it (and again with Refresh, or another key).
+    fn balance_row(&mut self, ui: &mut Ui) {
+        let key = deepseek::api_key(&self.deepseek_key);
+        if key.is_empty() {
+            return;
+        }
+        if self.deepseek_balance.as_ref().is_none_or(|b| b.key != key) {
+            self.check_balance(key);
+        }
+        let Some(check) = &mut self.deepseek_balance else {
+            return;
+        };
+        if let Some(asking) = &check.asking
+            && let Ok(answer) = asking.try_recv()
+        {
+            check.answer = Some(answer);
+            check.asking = None;
+        }
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            ui.label("Balance");
+            match (&check.asking, &check.answer) {
+                (Some(_), _) | (None, None) => {
+                    ui.spinner();
+                }
+                (None, Some(Ok(balance))) => {
+                    ui.label(balance.summary());
+                }
+                (None, Some(Err(why))) => {
+                    ui.weak(format!("could not be read: {why}"));
+                }
+            }
+            if check.asking.is_none() {
+                refresh = ui.small_button("Refresh").clicked();
+            }
+        });
+        if let Some(Ok(balance)) = &check.answer
+            && !balance.available
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Nothing left: DeepSeek refuses to transcribe until the account is topped up (platform.deepseek.com).",
+            );
+        }
+        if refresh {
+            let key = check.key.clone();
+            self.check_balance(key);
+        }
+    }
+
+    fn check_balance(&mut self, key: String) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = self.ctx.clone();
+        let k = key.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(deepseek::balance(&k).map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+        self.deepseek_balance = Some(BalanceCheck {
+            key,
+            asking: Some(rx),
+            answer: None,
+        });
     }
 
     fn about_card(&mut self, ui: &mut Ui) {

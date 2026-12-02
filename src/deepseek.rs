@@ -21,6 +21,9 @@ use crate::transcript::{format_time, not_transcribed};
 
 pub const URL: &str = "https://api.deepseek.com/v1/tools/asr";
 
+/// What is left on the account.
+pub const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
+
 /// Where the key comes from when Settings has none.
 pub const KEY_ENV: &str = "DEEPSEEK_API_KEY";
 
@@ -83,6 +86,105 @@ impl std::fmt::Display for Failure {
             Failure::Reply(e) => write!(f, "DeepSeek's reply: {e}"),
         }
     }
+}
+
+/// What is left on a DeepSeek account.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Balance {
+    /// Whether there is enough for requests to be accepted.
+    pub available: bool,
+    pub amounts: Vec<Amount>,
+}
+
+/// The balance in one currency, as the service writes it ("110.00").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Amount {
+    /// CNY or USD.
+    pub currency: String,
+    pub total: String,
+    /// The part of `total` that was given, not paid; it expires.
+    pub granted: String,
+}
+
+impl Balance {
+    /// "¥110.00 (¥10.00 of it granted)", one currency after another,
+    /// leaving out currencies with nothing in them (unless all are empty).
+    pub fn summary(&self) -> String {
+        let some = |a: &&Amount| a.total.parse::<f64>().is_ok_and(|t| t > 0.0);
+        let mut shown: Vec<&Amount> = self.amounts.iter().filter(some).collect();
+        if shown.is_empty() {
+            shown = self.amounts.iter().take(1).collect();
+        }
+        if shown.is_empty() {
+            return "nothing".into();
+        }
+        let parts: Vec<String> = shown
+            .iter()
+            .map(|a| {
+                let sign = match a.currency.as_str() {
+                    "CNY" => "¥",
+                    "USD" => "$",
+                    _ => "",
+                };
+                let total = if sign.is_empty() {
+                    format!("{} {}", a.total, a.currency)
+                } else {
+                    format!("{sign}{}", a.total)
+                };
+                match a.granted.parse::<f64>() {
+                    Ok(g) if g > 0.0 => format!("{total} ({sign}{} of it granted)", a.granted),
+                    _ => total,
+                }
+            })
+            .collect();
+        parts.join(" + ")
+    }
+}
+
+/// Asks DeepSeek what is left on the key's account.
+pub fn balance(key: &str) -> Result<Balance> {
+    let key = key.trim();
+    if key.is_empty() {
+        bail!("no API key");
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut response = agent
+        .get(BALANCE_URL)
+        .header("Authorization", &format!("Bearer {key}"))
+        .call()
+        .map_err(|e| anyhow!("{}", Failure::Network(e.to_string())))?;
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string()?;
+    if !(200..300).contains(&status) {
+        bail!("{}", Failure::Status(status, error_message(&body, key)));
+    }
+    parse_balance(&body).context("DeepSeek's balance reply could not be read")
+}
+
+/// `{"is_available": true, "balance_infos": [{"currency", "total_balance",
+/// "granted_balance", "topped_up_balance"}]}`.
+fn parse_balance(body: &str) -> Option<Balance> {
+    let json = Json::parse(body)?;
+    let field = |info: &Json, key: &str| info.get(key).and_then(Json::str).unwrap_or_default().to_string();
+    let amounts = match json.get("balance_infos") {
+        Some(Json::Arr(infos)) => infos
+            .iter()
+            .map(|info| Amount {
+                currency: field(info, "currency"),
+                total: field(info, "total_balance"),
+                granted: field(info, "granted_balance"),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(Balance {
+        available: json.get("is_available").and_then(Json::bool)?,
+        amounts,
+    })
 }
 
 /// Sends one WAV and returns the reply's body.
@@ -579,6 +681,25 @@ mod tests {
         eprintln!("{:.1} s: {text}", started.elapsed().as_secs_f32());
         assert!(!text.trim().is_empty());
         assert!(!text.contains("[Not transcribed"), "{text}");
+    }
+
+    #[test]
+    fn the_balance_is_read_and_summed_up() {
+        let body = r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"}]}"#;
+        let b = parse_balance(body).unwrap();
+        assert!(b.available);
+        assert_eq!(b.summary(), "¥110.00 (¥10.00 of it granted)");
+        let empty = r#"{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}"#;
+        let b = parse_balance(empty).unwrap();
+        assert!(!b.available);
+        assert_eq!(b.summary(), "$0.00");
+        assert_eq!(parse_balance(r#"{"is_available":true}"#).unwrap().summary(), "nothing");
+        assert!(parse_balance(r#"{"balance_infos":[]}"#).is_none());
+        // As the service answers: an empty currency is left out.
+        let two = r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"17.72","granted_balance":"0.00","topped_up_balance":"17.72"},{"currency":"USD","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}"#;
+        assert_eq!(parse_balance(two).unwrap().summary(), "¥17.72");
+        assert!(parse_balance("<html>").is_none());
+        assert!(balance(" ").is_err());
     }
 
     #[test]

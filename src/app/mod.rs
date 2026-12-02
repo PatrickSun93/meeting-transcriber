@@ -203,6 +203,8 @@ pub struct App {
     recognizer: Recognizer,
     /// As stored: empty to use `DEEPSEEK_API_KEY`.
     deepseek_key: String,
+    /// DeepSeek's balance, shown in Settings while DeepSeek is chosen.
+    deepseek_balance: Option<settings_page::BalanceCheck>,
     engine: Option<Engine>,
     /// Outputs of replaced engines. Their workers finish the jobs already
     /// queued (the last speech of a meeting) and then hang up.
@@ -293,6 +295,7 @@ impl App {
             use_gpu: settings.use_gpu,
             recognizer: settings.recognizer,
             deepseek_key: settings.deepseek_api_key.clone(),
+            deepseek_balance: None,
             engine: None,
             retired: Vec::new(),
             download: None,

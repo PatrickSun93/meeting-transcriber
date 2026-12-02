@@ -218,11 +218,12 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
-/// A JSON value, as far as the replies need: strings, arrays and objects;
-/// numbers, true, false and null are not looked at.
+/// A JSON value, as far as the replies need: strings, true and false,
+/// arrays and objects; numbers and null are not looked at.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Json {
     Str(String),
+    Bool(bool),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
     Other,
@@ -243,6 +244,13 @@ impl Json {
     fn at(&self, index: usize) -> Option<&Json> {
         match self {
             Json::Arr(items) => items.get(index),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -376,7 +384,11 @@ impl Parser<'_> {
                 {
                     self.i += 1;
                 }
-                (self.i > start).then_some(Json::Other)
+                match &self.s[start..self.i] {
+                    b"true" => Some(Json::Bool(true)),
+                    b"false" => Some(Json::Bool(false)),
+                    token => (!token.is_empty()).then_some(Json::Other),
+                }
             }
         }
     }
