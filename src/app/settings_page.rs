@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use super::{App, Folder, LANGUAGES, format_size, language_name, platform, theme};
+use crate::deepseek;
 use crate::models::{self, MODELS, ModelInfo};
-use crate::settings;
+use crate::settings::{self, Choice as _, Recognizer};
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
@@ -170,6 +171,12 @@ impl App {
             });
         }
         self.cuda_addon_row(ui);
+        if self.recognizer == Recognizer::DeepSeek {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Speech recognition is set to DeepSeek (Recognition & audio, below): Whisper models are not used now.",
+            );
+        }
         if self.recording() {
             ui.colored_label(ui.visuals().warn_fg_color, "Stop recording to switch models.");
         }
@@ -193,7 +200,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(model.label).strong());
                     if in_use {
-                        theme::pill(ui, "In use", theme::accent(ui));
+                        let label = match self.recognizer {
+                            Recognizer::Whisper => "In use",
+                            Recognizer::DeepSeek => "Selected",
+                        };
+                        theme::pill(ui, label, theme::accent(ui));
                     }
                 });
                 ui.weak(match size {
@@ -436,6 +447,11 @@ impl App {
     fn recognition_card(&mut self, ui: &mut Ui) {
         theme::card_title(ui, "Recognition & audio");
         let recording = self.recording();
+        ui.add_enabled_ui(!recording, |ui| self.recognizer_choice(ui));
+        if recording {
+            ui.weak("Stop recording to change the speech recognition.");
+        }
+        ui.add_space(6.0);
         ui.add_enabled_ui(!recording, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Default language");
@@ -462,6 +478,65 @@ impl App {
             "When the meeting plays through speakers, your mic hears the others too. \
              This drops your lines that repeat what Others just said. Not needed with headphones.",
         );
+    }
+
+    /// Whisper here or DeepSeek over the internet, with what that means
+    /// and DeepSeek's key.
+    fn recognizer_choice(&mut self, ui: &mut Ui) {
+        let before = self.recognizer;
+        ui.horizontal(|ui| {
+            ui.label("Speech recognition");
+            egui::ComboBox::from_id_salt("recognizer")
+                .selected_text(self.recognizer.label())
+                .show_ui(ui, |ui| {
+                    for choice in Recognizer::ALL {
+                        ui.selectable_value(&mut self.recognizer, *choice, choice.label());
+                    }
+                });
+        });
+        if self.recognizer != before {
+            self.change_recognizer();
+        }
+        match self.recognizer {
+            Recognizer::Whisper => {
+                ui.weak(format!(
+                    "Whisper runs on {}: no audio leaves it.",
+                    platform::THIS_COMPUTER
+                ));
+            }
+            Recognizer::DeepSeek => {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "The audio of meetings, dictations and imported recordings is uploaded to DeepSeek \
+                     (api.deepseek.com) to be transcribed, as it is recorded.",
+                );
+                ui.horizontal(|ui| {
+                    ui.label("API key");
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.deepseek_key)
+                            .password(true)
+                            .hint_text(format!("or set {}", deepseek::KEY_ENV))
+                            .desired_width(320.0),
+                    );
+                    if edit.lost_focus() {
+                        self.change_recognizer();
+                    }
+                });
+                let from_env = !deepseek::api_key("").is_empty();
+                ui.weak(if !self.deepseek_key.trim().is_empty() {
+                    "The key is saved in the settings file, in plain text.".to_string()
+                } else if from_env {
+                    format!("Using the key in {}.", deepseek::KEY_ENV)
+                } else {
+                    "No key yet: create one at platform.deepseek.com.".to_string()
+                });
+                ui.weak(
+                    "DeepSeek finds the language itself: the language below and dictation's prompt are not used. \
+                     Lines appear when a sentence ends, not while it is spoken. Up to 120 s go in one request; \
+                     longer dictations are cut at a pause.",
+                );
+            }
+        }
     }
 
     fn about_card(&mut self, ui: &mut Ui) {

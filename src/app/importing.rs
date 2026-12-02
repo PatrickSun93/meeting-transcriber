@@ -14,6 +14,7 @@ use eframe::egui::{self, RichText, Ui};
 use super::{App, platform, theme};
 use crate::import::{self, Stage};
 use crate::media::{self, Tracks};
+use crate::settings::Recognizer;
 use crate::transcriber::{DictationJob, Job, Output};
 
 /// An import on its thread.
@@ -54,12 +55,16 @@ impl App {
             ));
             return;
         }
-        if !self.model.is_downloaded() {
-            self.report(format!(
-                "Download a Whisper model in Settings first: {} is not downloaded.",
-                self.model.label
-            ));
-            return;
+        match self.engine_missing() {
+            Some(_) if self.recognizer == Recognizer::Whisper => {
+                self.report(format!(
+                    "Download a Whisper model in Settings first: {} is not downloaded.",
+                    self.model.label
+                ));
+                return;
+            }
+            Some(why) => return self.report(why),
+            None => {}
         }
         self.ensure_engine();
         let Some(engine) = &self.engine else {

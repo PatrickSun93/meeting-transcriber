@@ -7,6 +7,7 @@ use super::capture::Trigger;
 use super::library::{DEFAULT_TITLE, Format};
 use super::{App, Page, language_name, platform, theme};
 use crate::meeting;
+use crate::settings::Recognizer;
 use crate::transcript::{Speaker, format_time};
 
 impl App {
@@ -140,9 +141,11 @@ impl App {
             let t = self.session_offset + session.started.elapsed().as_secs_f32();
             theme::pill(ui, &format!("●  Recording  {}", format_time(t)), theme::RECORD_RED);
             ui.weak(session.source_names.join(" + "));
+        } else if self.recognizer == Recognizer::DeepSeek && self.engine_missing().is_some() {
+            theme::pill(ui, "No DeepSeek API key", ui.visuals().warn_fg_color);
         } else if self.download.as_ref().is_some_and(|d| d.model == self.model) {
             theme::pill(ui, "Downloading model…", theme::accent(ui));
-        } else if !self.model.is_downloaded() {
+        } else if self.engine_missing().is_some() {
             theme::pill(ui, "Model not downloaded", ui.visuals().warn_fg_color);
         } else if self.engine.is_none() {
             theme::pill(ui, "Model not loaded", ui.visuals().warn_fg_color);
@@ -153,12 +156,13 @@ impl App {
             ui.spinner();
             theme::pill(ui, "Loading model…", theme::accent(ui));
         } else if let Some((waiting, seconds)) = self.transcribing().filter(|(n, _)| *n > 0) {
-            // Stopped, but Whisper is still at it: lines are still to come.
+            // Stopped, but the engine is still at it: lines are still to come.
             ui.spinner();
-            theme::pill(ui, &transcribing_label(waiting, seconds), theme::accent(ui)).on_hover_text(
-                "Whisper is still writing down what was recorded. Lines appear as each piece is done; \
+            theme::pill(ui, &transcribing_label(waiting, seconds), theme::accent(ui)).on_hover_text(format!(
+                "{} is still writing down what was recorded. Lines appear as each piece is done; \
                  nothing is lost if you start another meeting.",
-            );
+                self.recognizer_name()
+            ));
         } else {
             theme::pill(ui, "●  Ready", theme::READY_GREEN);
         }
@@ -168,7 +172,11 @@ impl App {
         {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                format!("Whisper is {} behind ({waiting} left)", short_duration(seconds)),
+                format!(
+                    "{} is {} behind ({waiting} left)",
+                    self.recognizer_name(),
+                    short_duration(seconds)
+                ),
             )
             .on_hover_text(
                 "Whisper is slower than the meeting on this computer: lines come late, and keep coming after \
@@ -225,14 +233,29 @@ impl App {
         });
     }
 
+    /// "Whisper" or "DeepSeek", for messages about what transcribes.
+    fn recognizer_name(&self) -> &'static str {
+        match self.recognizer {
+            Recognizer::Whisper => "Whisper",
+            Recognizer::DeepSeek => "DeepSeek",
+        }
+    }
+
     /// What will be used for the next recording, or what is missing.
     fn setup_line(&mut self, ui: &mut Ui) {
-        if self.download.as_ref().is_some_and(|d| d.model == self.model) {
+        if self.recognizer == Recognizer::DeepSeek {
+            if let Some(why) = self.engine_missing() {
+                ui.label(why);
+                if ui.link("Open Settings").clicked() {
+                    self.page = Page::Settings;
+                }
+                return;
+            }
+        } else if self.download.as_ref().is_some_and(|d| d.model == self.model) {
             ui.label(format!("Downloading {}", self.model.label));
             self.download_progress(ui);
             return;
-        }
-        if !self.model.is_downloaded() {
+        } else if !self.model.is_downloaded() {
             ui.label(format!("{} is not downloaded yet.", self.model.label));
             let button = egui::Button::new(format!("⬇  Download ({} MB)", self.model.size_mb));
             if ui.add_enabled(self.can_download(), button).clicked() {
@@ -246,12 +269,11 @@ impl App {
             (false, true) => "Others only",
             (false, false) => "No sources on",
         };
-        ui.weak(format!(
-            "{}  ·  {}  ·  {}",
-            self.model.label,
-            language_name(self.language),
-            sources
-        ));
+        let (engine, language) = match self.recognizer {
+            Recognizer::Whisper => (self.model.label, language_name(self.language)),
+            Recognizer::DeepSeek => ("DeepSeek (audio is uploaded)", "Language found by DeepSeek"),
+        };
+        ui.weak(format!("{engine}  ·  {language}  ·  {sources}"));
         if ui.link("Change in Settings").clicked() {
             self.page = Page::Settings;
         }

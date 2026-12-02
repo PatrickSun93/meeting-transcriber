@@ -30,6 +30,7 @@ use eframe::egui::{self, RichText};
 
 use crate::capture::files::Kind;
 use crate::chunker::ChunkerConfig;
+use crate::deepseek::{self, DeepSeekEngine};
 use crate::models::{self, DEFAULT_MODEL, ModelInfo};
 use crate::platform;
 use crate::session::{Session, SessionConfig};
@@ -104,12 +105,36 @@ enum Folder {
 }
 
 struct Engine {
-    model: ModelInfo,
+    choice: EngineChoice,
     jobs: Sender<Job>,
     outputs: Receiver<Output>,
     ready: bool,
     /// What the worker last said it has to do.
     progress: Progress,
+}
+
+/// What an engine transcribes with. No Debug: it holds the API key.
+#[derive(Clone, PartialEq)]
+enum EngineChoice {
+    Whisper(ModelInfo),
+    DeepSeek { key: String },
+}
+
+impl EngineChoice {
+    fn label(&self) -> &'static str {
+        match self {
+            EngineChoice::Whisper(model) => model.label,
+            EngineChoice::DeepSeek { .. } => "DeepSeek",
+        }
+    }
+
+    /// Names the engine for dictation, without the key.
+    fn id(&self) -> &'static str {
+        match self {
+            EngineChoice::Whisper(model) => model.id,
+            EngineChoice::DeepSeek { .. } => "deepseek",
+        }
+    }
 }
 
 /// Set for a copy started by `App::restart`.
@@ -310,9 +335,35 @@ impl App {
         self.session.is_some()
     }
 
-    /// The selected model is loaded and can transcribe.
+    /// The engine Settings asks for.
+    fn engine_choice(&self) -> EngineChoice {
+        match self.recognizer {
+            Recognizer::Whisper => EngineChoice::Whisper(self.model),
+            Recognizer::DeepSeek => EngineChoice::DeepSeek {
+                key: deepseek::api_key(&self.deepseek_key),
+            },
+        }
+    }
+
+    /// Why the engine Settings asks for can't start, if it can't.
+    fn engine_missing(&self) -> Option<String> {
+        match self.recognizer {
+            Recognizer::Whisper if !self.model.is_downloaded() => {
+                Some(format!("{} is not downloaded yet.", self.model.label))
+            }
+            Recognizer::DeepSeek if deepseek::api_key(&self.deepseek_key).is_empty() => Some(format!(
+                "No DeepSeek API key: enter it in Settings > Recognition, or set {}.",
+                deepseek::KEY_ENV
+            )),
+            _ => None,
+        }
+    }
+
+    /// The selected engine is loaded and can transcribe.
     fn engine_ready(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.ready && e.model == self.model)
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.ready && e.choice == self.engine_choice())
     }
 
     /// Loads the selected model in the background if it is downloaded.
@@ -326,23 +377,27 @@ impl App {
     }
 
     fn ensure_engine(&mut self) {
-        if self.engine.as_ref().is_some_and(|e| e.model == self.model) || !self.model.is_downloaded() {
+        let choice = self.engine_choice();
+        if self.engine.as_ref().is_some_and(|e| e.choice == choice) || self.engine_missing().is_some() {
             return;
         }
         self.retire_engine();
         self.dict.engine_failed = None;
         let (job_tx, job_rx) = crossbeam_channel::unbounded();
         let (out_tx, out_rx) = crossbeam_channel::unbounded();
-        let path = self.model.path();
+        let load: Box<dyn FnOnce() -> anyhow::Result<Box<dyn SpeechToText>> + Send> = match choice.clone() {
+            EngineChoice::Whisper(model) => {
+                let path = model.path();
+                Box::new(move || Ok(Box::new(WhisperEngine::load(&path)?) as Box<dyn SpeechToText>))
+            }
+            EngineChoice::DeepSeek { key } => {
+                Box::new(move || Ok(Box::new(DeepSeekEngine::new(&key)?) as Box<dyn SpeechToText>))
+            }
+        };
         let ctx = self.ctx.clone();
-        spawn_worker(
-            move || Ok(Box::new(WhisperEngine::load(&path)?) as Box<dyn SpeechToText>),
-            job_rx,
-            out_tx,
-            move || ctx.request_repaint(),
-        );
+        spawn_worker(load, job_rx, out_tx, move || ctx.request_repaint());
         self.engine = Some(Engine {
-            model: self.model,
+            choice,
             jobs: job_tx,
             outputs: out_rx,
             ready: false,
@@ -363,6 +418,20 @@ impl App {
         }
     }
 
+    /// After Settings changed what transcribes (or the DeepSeek key): the
+    /// old engine goes, finishing what it has queued, and the new one
+    /// starts if it can. Not while recording.
+    fn change_recognizer(&mut self) {
+        if self.recording() {
+            return;
+        }
+        if self.engine.as_ref().is_some_and(|e| e.choice != self.engine_choice()) {
+            self.retire_engine();
+        }
+        self.dict.engine_failed = None;
+        self.ensure_engine();
+    }
+
     /// Switches to another downloaded model (not while recording).
     fn use_model(&mut self, model: ModelInfo) {
         if self.recording() {
@@ -377,7 +446,11 @@ impl App {
         if self.recording() && model == self.model {
             return;
         }
-        if self.engine.as_ref().is_some_and(|e| e.model == model) {
+        if self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.choice == EngineChoice::Whisper(model))
+        {
             self.retire_engine();
         }
         if let Err(e) = model.delete() {
@@ -510,7 +583,7 @@ impl App {
         self.models_dir = setting;
         models::set_configured_dir(settings::expand_dir(&self.models_dir));
         // The loaded model can stay loaded only if it is in the new folder too.
-        if !self.model.is_downloaded() && !self.recording() {
+        if self.recognizer == Recognizer::Whisper && !self.model.is_downloaded() && !self.recording() {
             self.retire_engine();
         }
         self.ensure_engine();
@@ -561,7 +634,7 @@ impl App {
         models::set_move_source(None);
         self.save_settings_if_changed();
         // The loaded model can stay loaded only if it is still found.
-        if !self.model.is_downloaded() && !self.recording() {
+        if self.recognizer == Recognizer::Whisper && !self.model.is_downloaded() && !self.recording() {
             self.retire_engine();
         }
         self.ensure_engine();
@@ -582,10 +655,19 @@ impl App {
             .last()
             .map_or(0.0, |l| l.end.ceil())
             .max(self.open.meeting.duration as f32);
+        // Over the internet, a live preview would upload each sentence again
+        // every second; lines appear when a sentence ends instead.
+        let chunker = match engine.choice {
+            EngineChoice::Whisper(_) => ChunkerConfig::default(),
+            EngineChoice::DeepSeek { .. } => ChunkerConfig {
+                partial_every: 0.0,
+                ..ChunkerConfig::default()
+            },
+        };
         let cfg = SessionConfig {
             capture_me: self.capture_me,
             capture_others: self.capture_others,
-            chunker: ChunkerConfig::default(),
+            chunker,
             time_offset,
             first_utterance: self.next_utterance,
             language: self.language.map(str::to_string),
@@ -697,7 +779,7 @@ impl App {
                     }
                 }
                 Output::LoadFailed(e) => {
-                    let label = self.engine.as_ref().map_or("the model", |e| e.model.label);
+                    let label = self.engine.as_ref().map_or("the model", |e| e.choice.label());
                     let message = format!("Could not load {label}: {e}");
                     self.dict.engine_failed = Some(message.clone());
                     self.errors.push(message);

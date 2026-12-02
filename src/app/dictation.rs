@@ -14,7 +14,7 @@ use super::capture::Trigger;
 use crate::dictation::archive::{self, Clip};
 use crate::dictation::{self, Claim, Dictation, DictationConfig, Engine, Phase, Status, voice2cursor};
 use crate::platform::{self, HotkeyWatch, KeyEvent, Press, TrayAction, TrayIcon, TrayMenu};
-use crate::settings::DictationSettings;
+use crate::settings::{DictationSettings, Recognizer};
 
 /// How often the recordings folder is listed again while it is shown.
 const RESCAN_EVERY: Duration = Duration::from_secs(5);
@@ -417,18 +417,19 @@ impl App {
             self.ensure_engine();
         }
         let (key, engine) = match &self.engine {
-            Some(e) if e.ready => (format!("ready {}", e.model.id), Engine::Ready(e.jobs.clone())),
-            Some(e) => (format!("loading {}", e.model.id), Engine::Loading),
-            None => match (&self.dict.engine_failed, self.model.is_downloaded()) {
+            Some(e) if e.ready => (format!("ready {}", e.choice.id()), Engine::Ready(e.jobs.clone())),
+            Some(e) => (format!("loading {}", e.choice.id()), Engine::Loading),
+            None => match (&self.dict.engine_failed, self.engine_missing()) {
                 (Some(why), _) => (format!("failed {why}"), Engine::Unavailable(why.clone())),
-                (None, false) => (
+                (None, Some(_)) if self.recognizer == Recognizer::Whisper => (
                     "no model".into(),
                     Engine::Unavailable(format!(
                         "No Whisper model is downloaded. Download {} in Settings to dictate.",
                         self.model.label
                     )),
                 ),
-                (None, true) => ("missing".into(), Engine::Missing),
+                (None, Some(why)) => (format!("no engine {why}"), Engine::Unavailable(why)),
+                (None, None) => ("missing".into(), Engine::Missing),
             },
         };
         if key != self.dict.engine_key {
