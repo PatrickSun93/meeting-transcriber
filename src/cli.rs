@@ -17,7 +17,7 @@ use crate::dictation::{self, Claim};
 use crate::models::{self, ModelInfo};
 use crate::platform::{self, KeyEvent, Press};
 use crate::settings::{
-    Choice, Clash, DELAYS, DrawStyle, OFF, ScrollStep, Settings, ShotAction, press_setting, settings_path,
+    Choice, Clash, DELAYS, DrawStyle, OFF, Recognizer, ScrollStep, Settings, ShotAction, press_setting, settings_path,
 };
 
 /// What `doctor` found: facts in order, and what looks wrong.
@@ -322,6 +322,7 @@ fn choices(key: &str) -> Option<Vec<String>> {
     }
     let numbers = |list: &[u32]| list.iter().map(u32::to_string).collect();
     Some(match key {
+        "asr_engine" => ids::<Recognizer>(),
         "screenshot_action" => ids::<ShotAction>(),
         "capture_delay" => numbers(&DELAYS),
         "draw_tool" => std::iter::once("none".to_string()).chain(ids::<Tool>()).collect(),
@@ -401,10 +402,21 @@ pub fn set_setting(settings: &Settings, key: &str, value: &str) -> Result<Settin
     Ok(changed)
 }
 
+/// A setting's value as printed: API keys only say whether one is set, so
+/// they stay out of terminals, logs and what an agent reads back.
+fn shown(key: &str, value: &str) -> String {
+    if key.ends_with("api_key") && !value.is_empty() {
+        "(set)".into()
+    } else {
+        value.to_string()
+    }
+}
+
 /// `settings`, `settings get KEY`, `settings set KEY VALUE`, `settings path`.
 pub fn run_settings(args: &[String], json: bool) -> Result<()> {
     let settings = Settings::load();
     let print_entries = |entries: &[(String, String)]| {
+        let entries: Vec<(String, String)> = entries.iter().map(|(k, v)| (k.clone(), shown(k, v))).collect();
         if json {
             let fields: Vec<String> = entries
                 .iter()
@@ -428,7 +440,7 @@ pub fn run_settings(args: &[String], json: bool) -> Result<()> {
             if json {
                 print_entries(&[entry]);
             } else {
-                println!("{}", entry.1);
+                println!("{}", shown(&entry.0, &entry.1));
             }
         }
         [cmd, key, value @ ..] if cmd == "set" && !value.is_empty() => {
@@ -615,6 +627,14 @@ mod tests {
         let s = Settings::default();
         let ok = |key: &str, value: &str| set_setting(&s, key, value).unwrap_or_else(|e| panic!("{key}={value}: {e}"));
         let bad = |key: &str, value: &str| assert!(set_setting(&s, key, value).is_err(), "{key}={value}");
+        assert_eq!(ok("asr_engine", "deepseek").recognizer, Recognizer::DeepSeek);
+        assert_eq!(ok("asr_engine", "whisper").recognizer, Recognizer::Whisper);
+        bad("asr_engine", "cloud");
+        assert_eq!(ok("deepseek_api_key", "sk-abc").deepseek_api_key, "sk-abc");
+        assert_eq!(shown("deepseek_api_key", "sk-abc"), "(set)");
+        assert_eq!(shown("cleanup_api_key", "sk-abc"), "(set)");
+        assert_eq!(shown("deepseek_api_key", ""), "");
+        assert_eq!(shown("model", "base"), "base");
         assert_eq!(ok("screenshot_action", "pin").capture.action, ShotAction::Pin);
         assert_eq!(ok("screenshot_action", "copy").capture.action, ShotAction::Copy);
         bad("screenshot_action", "print");

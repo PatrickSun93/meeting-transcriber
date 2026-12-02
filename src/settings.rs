@@ -33,6 +33,11 @@ pub struct Settings {
     /// Run Whisper on the graphics card when there is one (Windows: picks
     /// the CUDA or Vulkan build next to the program; see `gpu`).
     pub use_gpu: bool,
+    /// What turns speech into text, for meetings, dictation and imports.
+    pub recognizer: Recognizer,
+    /// The key for DeepSeek's speech recognition. Empty to use the
+    /// `DEEPSEEK_API_KEY` environment variable (see `deepseek::api_key`).
+    pub deepseek_api_key: String,
     pub dictation: DictationSettings,
     pub capture: CaptureSettings,
 }
@@ -93,6 +98,34 @@ pub trait Choice: Copy + PartialEq + 'static {
 
     fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|c| c.id() == id.trim())
+    }
+}
+
+/// What turns speech into text (`asr_engine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Recognizer {
+    /// Whisper (whisper.cpp) on this computer: no audio leaves it.
+    #[default]
+    Whisper,
+    /// DeepSeek's speech recognition: the audio is uploaded to it.
+    DeepSeek,
+}
+
+impl Choice for Recognizer {
+    const ALL: &'static [Self] = &[Recognizer::Whisper, Recognizer::DeepSeek];
+
+    fn id(self) -> &'static str {
+        match self {
+            Recognizer::Whisper => "whisper",
+            Recognizer::DeepSeek => "deepseek",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Recognizer::Whisper => "Whisper (on this computer)",
+            Recognizer::DeepSeek => "DeepSeek (over the internet)",
+        }
     }
 }
 
@@ -673,6 +706,8 @@ impl Default for Settings {
             capture_others: true,
             remove_echo: true,
             use_gpu: true,
+            recognizer: Recognizer::Whisper,
+            deepseek_api_key: String::new(),
             models_dir: String::new(),
             meetings_dir: String::new(),
             models_move_from: String::new(),
@@ -729,6 +764,8 @@ impl Settings {
                 "meetings_dir" => s.meetings_dir = value.to_string(),
                 "models_move_from" => s.models_move_from = value.to_string(),
                 "use_gpu" => s.use_gpu = flag,
+                "asr_engine" => s.recognizer = Recognizer::from_id(value).unwrap_or_default(),
+                "deepseek_api_key" => s.deepseek_api_key = value.to_string(),
                 key => {
                     s.dictation.parse_line(key, value);
                     s.capture.parse_line(key, value);
@@ -750,6 +787,7 @@ impl Settings {
         };
         format!(
             "model={}\nlanguage={}\ncapture_me={}\ncapture_others={}\nremove_echo={}\nmodels_dir={}\nmeetings_dir={}\nmodels_move_from={}\nuse_gpu={}\n\
+             asr_engine={}\ndeepseek_api_key={}\n\
              dictation={}\ndictation_hotkey={}\ndictation_language={}\ndictation_prompt={}\ndictation_auto_paste={}\n\
              dictation_sounds={}\ndictation_save_recordings={}\ndictation_recordings_dir={}\n\
              dictation_min_seconds={}\ndictation_max_seconds={}\n\
@@ -763,6 +801,8 @@ impl Settings {
             self.meetings_dir,
             self.models_move_from,
             self.use_gpu,
+            self.recognizer.id(),
+            line(&self.deepseek_api_key),
             d.enabled,
             d.hotkey,
             d.language,
@@ -832,6 +872,8 @@ mod tests {
             capture_others: true,
             remove_echo: false,
             use_gpu: false,
+            recognizer: Recognizer::DeepSeek,
+            deepseek_api_key: "sk-test=1".into(),
             models_dir: "/Volumes/Big Disk/whisper=models".into(),
             meetings_dir: "~/Notes/Meetings".into(),
             models_move_from: "/Volumes/Old Disk/models".into(),
@@ -886,6 +928,10 @@ mod tests {
         let old = Settings::parse("model=base\nlanguage=\ncapture_me=true\ncapture_others=true\nremove_echo=true\n");
         assert_eq!(old.models_dir, "");
         assert_eq!(old.models_dir_path(), None);
+        // …and before speech recognition could be chosen: Whisper.
+        assert_eq!(old.recognizer, Recognizer::Whisper);
+        assert_eq!(old.deepseek_api_key, "");
+        assert_eq!(Settings::parse("asr_engine=cloud").recognizer, Recognizer::Whisper);
         assert_eq!(old.models_move_from_path(), None);
         // …and before dictation: voice2cursor's defaults; before
         // screenshots, their default hotkey.

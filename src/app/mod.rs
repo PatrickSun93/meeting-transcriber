@@ -33,7 +33,7 @@ use crate::chunker::ChunkerConfig;
 use crate::models::{self, DEFAULT_MODEL, ModelInfo};
 use crate::platform;
 use crate::session::{Session, SessionConfig};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Recognizer, Settings};
 use crate::transcriber::{Job, Output, Progress, SpeechToText, WhisperEngine, spawn_worker};
 use crate::transcript::Transcript;
 use capture::CaptureState;
@@ -174,6 +174,10 @@ pub struct App {
     models_move_from: String,
     /// Takes effect when the app is next opened (Windows; see `gpu`).
     use_gpu: bool,
+    /// What turns speech into text (Settings > Recognition).
+    recognizer: Recognizer,
+    /// As stored: empty to use `DEEPSEEK_API_KEY`.
+    deepseek_key: String,
     engine: Option<Engine>,
     /// Outputs of replaced engines. Their workers finish the jobs already
     /// queued (the last speech of a meeting) and then hang up.
@@ -262,6 +266,8 @@ impl App {
             meetings_dir: settings.meetings_dir.clone(),
             models_move_from: settings.models_move_from.clone(),
             use_gpu: settings.use_gpu,
+            recognizer: settings.recognizer,
+            deepseek_key: settings.deepseek_api_key.clone(),
             engine: None,
             retired: Vec::new(),
             download: None,
@@ -797,6 +803,8 @@ impl App {
             capture_others: self.capture_others,
             remove_echo: self.transcript.echo.enabled,
             use_gpu: self.use_gpu,
+            recognizer: self.recognizer,
+            deepseek_api_key: self.deepseek_key.clone(),
             models_dir: self.models_dir.clone(),
             meetings_dir: self.meetings_dir.clone(),
             models_move_from: self.models_move_from.clone(),

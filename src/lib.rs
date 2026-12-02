@@ -8,6 +8,7 @@ pub mod capture;
 pub mod chunker;
 pub mod cli;
 pub mod cuda_addon;
+pub mod deepseek;
 pub mod dictation;
 pub mod gpu;
 pub mod import;

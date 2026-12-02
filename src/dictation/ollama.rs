@@ -221,7 +221,7 @@ pub fn json_string(s: &str) -> String {
 /// A JSON value, as far as the replies need: strings, arrays and objects;
 /// numbers, true, false and null are not looked at.
 #[derive(Debug, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -229,11 +229,11 @@ enum Json {
 }
 
 impl Json {
-    fn parse(s: &str) -> Option<Json> {
+    pub(crate) fn parse(s: &str) -> Option<Json> {
         Parser { s: s.as_bytes(), i: 0 }.value()
     }
 
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
@@ -247,7 +247,7 @@ impl Json {
         }
     }
 
-    fn str(&self) -> Option<&str> {
+    pub(crate) fn str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
