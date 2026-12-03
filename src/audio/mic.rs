@@ -2,6 +2,7 @@
 //! ALSA), and on Windows also the speakers, recorded in WASAPI loopback mode.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -43,6 +44,11 @@ impl Input {
     }
 }
 
+/// How often a stream that broke is opened again before giving up, and the
+/// pause before each try (the device needs a moment to settle).
+const REOPEN_MAX: u32 = 5;
+const REOPEN_PAUSE: Duration = Duration::from_millis(300);
+
 /// Stops the capture thread when dropped.
 struct CaptureGuard {
     stop: Option<Sender<()>>,
@@ -71,18 +77,42 @@ pub(super) fn start(input: Input, rate: u32, tx: Sender<AudioPacket>) -> Result<
     let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
     let thread = std::thread::Builder::new()
         .name(input.noun().into())
-        .spawn(move || match open_stream(input, rate, tx) {
-            Ok((stream, name, paced)) => {
-                let _ = ready_tx.send(Ok(name));
-                // Ticks until the guard drops the sender.
-                while let Err(RecvTimeoutError::Timeout) = stop_rx.recv_timeout(TICK) {
-                    paced.lock().unwrap_or_else(|e| e.into_inner()).tick();
+        .spawn(move || {
+            // The stream's error callback says here that the stream is dead.
+            let (broken_tx, broken_rx) = crossbeam_channel::bounded::<()>(1);
+            let (mut stream, name, mut paced) = match open_stream(input, rate, tx.clone(), broken_tx.clone()) {
+                Ok(opened) => opened,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
                 }
-                drop(stream);
+            };
+            let _ = ready_tx.send(Ok(name));
+            let mut reopened = 0;
+            // Ticks until the guard drops the sender.
+            while let Err(RecvTimeoutError::Timeout) = stop_rx.recv_timeout(TICK) {
+                paced.lock().unwrap_or_else(|e| e.into_inner()).tick();
+                // Core Audio ends a stream when its device changes sample
+                // rate (which opening it can itself cause) or goes away:
+                // without a new stream nothing more would be recorded.
+                if broken_rx.try_recv().is_ok() && reopened < REOPEN_MAX {
+                    reopened += 1;
+                    drop(stream);
+                    std::thread::sleep(REOPEN_PAUSE);
+                    while broken_rx.try_recv().is_ok() {}
+                    match open_stream(input, rate, tx.clone(), broken_tx.clone()) {
+                        Ok((s, name, p)) => {
+                            eprintln!("{}: opened again ({name})", input.noun());
+                            (stream, paced) = (s, p);
+                        }
+                        Err(e) => {
+                            eprintln!("{}: could not open it again: {e:#}", input.noun());
+                            return;
+                        }
+                    }
+                }
             }
-            Err(e) => {
-                let _ = ready_tx.send(Err(e));
-            }
+            drop(stream);
         })
         .with_context(|| format!("could not start the {} thread", input.noun()))?;
 
@@ -98,7 +128,12 @@ pub(super) fn start(input: Input, rate: u32, tx: Sender<AudioPacket>) -> Result<
 
 type SharedFeed = Arc<Mutex<Paced>>;
 
-fn open_stream(input: Input, rate: u32, tx: Sender<AudioPacket>) -> Result<(cpal::Stream, String, SharedFeed)> {
+fn open_stream(
+    input: Input,
+    rate: u32,
+    tx: Sender<AudioPacket>,
+    broken: Sender<()>,
+) -> Result<(cpal::Stream, String, SharedFeed)> {
     let host = cpal::default_host();
     let (device, config) = match input {
         Input::Microphone => {
@@ -143,16 +178,16 @@ fn open_stream(input: Input, rate: u32, tx: Sender<AudioPacket>) -> Result<(cpal
     // offer only integers of some width (24-bit is common).
     let (cfg, feed) = (config.config(), paced.clone());
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, cfg, feed, input)?,
-        SampleFormat::F64 => build::<f64>(&device, cfg, feed, input)?,
-        SampleFormat::I8 => build::<i8>(&device, cfg, feed, input)?,
-        SampleFormat::I16 => build::<i16>(&device, cfg, feed, input)?,
-        SampleFormat::I24 => build::<cpal::I24>(&device, cfg, feed, input)?,
-        SampleFormat::I32 => build::<i32>(&device, cfg, feed, input)?,
-        SampleFormat::U8 => build::<u8>(&device, cfg, feed, input)?,
-        SampleFormat::U16 => build::<u16>(&device, cfg, feed, input)?,
-        SampleFormat::U24 => build::<cpal::U24>(&device, cfg, feed, input)?,
-        SampleFormat::U32 => build::<u32>(&device, cfg, feed, input)?,
+        SampleFormat::F32 => build::<f32>(&device, cfg, feed, input, broken)?,
+        SampleFormat::F64 => build::<f64>(&device, cfg, feed, input, broken)?,
+        SampleFormat::I8 => build::<i8>(&device, cfg, feed, input, broken)?,
+        SampleFormat::I16 => build::<i16>(&device, cfg, feed, input, broken)?,
+        SampleFormat::I24 => build::<cpal::I24>(&device, cfg, feed, input, broken)?,
+        SampleFormat::I32 => build::<i32>(&device, cfg, feed, input, broken)?,
+        SampleFormat::U8 => build::<u8>(&device, cfg, feed, input, broken)?,
+        SampleFormat::U16 => build::<u16>(&device, cfg, feed, input, broken)?,
+        SampleFormat::U24 => build::<cpal::U24>(&device, cfg, feed, input, broken)?,
+        SampleFormat::U32 => build::<u32>(&device, cfg, feed, input, broken)?,
         other => bail!("unsupported {} sample format {other}", input.noun()),
     };
     stream.play().with_context(|| match input {
@@ -168,7 +203,13 @@ fn open_stream(input: Input, rate: u32, tx: Sender<AudioPacket>) -> Result<(cpal
     Ok((stream, name, paced))
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, paced: SharedFeed, input: Input) -> Result<cpal::Stream>
+fn build<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    paced: SharedFeed,
+    input: Input,
+    broken: Sender<()>,
+) -> Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -185,7 +226,17 @@ where
                     .unwrap_or_else(|e| e.into_inner())
                     .push_interleaved(&scratch);
             },
-            move |err| eprintln!("{} error: {err}", input.noun()),
+            move |err| {
+                eprintln!("{} error: {err}", input.noun());
+                if matches!(
+                    err.kind(),
+                    cpal::ErrorKind::StreamInvalidated
+                        | cpal::ErrorKind::DeviceNotAvailable
+                        | cpal::ErrorKind::DeviceChanged
+                ) {
+                    let _ = broken.try_send(());
+                }
+            },
             None,
         )
         .with_context(|| format!("could not open the {}", input.noun()))
