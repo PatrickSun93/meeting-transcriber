@@ -134,7 +134,12 @@ x11rb = { version = "0.13", features = ["randr", "xinput", "xtest"] }
 zbus = "5"
 
 [profile.release]
-lto = "thin"
+# Fat LTO in one codegen unit and no symbols: a much smaller app, for a
+# slower release build. Panics still unwind (the log and the GPU crash
+# check need them).
+lto = "fat"
+codegen-units = 1
+strip = true
 
 # eframe 0.37.0 with egui's fix #8832 (on egui's main branch, not yet in a
 # release): with the window hidden (closed to the tray, or hidden for a
