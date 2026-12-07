@@ -9,7 +9,7 @@ A native app, written in Rust, that writes down your meetings as they happen. It
 - **Others**: whatever the computer plays, so every other participant counts as one speaker.
 - **Works with any meeting app**: Teams, Zoom, Meet, FaceTime and others. Nothing is installed inside the meeting app.
 - **Any language**: speech is written in the language it was spoken. You can mix languages, and each line is detected on its own.
-- **Near real time**: live text appears about a second after someone starts speaking and is finalised at each pause.
+- **Near real time**: live text appears about a second after someone starts speaking and is finalised at each pause. Whisper gets the last few lines of the meeting with each new piece, so names and terms come out the same way throughout (it still picks each line's language from the sound alone).
 - **Dictation**: hold Right Option (Mac) or Right Ctrl (Windows, Linux) anywhere and speak; let go and the text is pasted where the cursor is. It uses the same Whisper model as meetings, loaded once. See [Dictation](#dictation).
 - **Import a recording**: a Teams or Zoom video, or any audio file, is transcribed with its speakers told apart (Speaker 1, Speaker 2, …, renamed with a click). See [Import a recording](#import-a-recording).
 - **Screenshots**: press ⌘⇧2 (Ctrl+Shift+2 on Windows and Linux) in any app, drag over what to keep or click a window, and it is copied and saved next to the open meeting, with a line in its notes. See [Screenshots and screen recording](#screenshots-and-screen-recording).

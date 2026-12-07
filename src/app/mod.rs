@@ -677,7 +677,7 @@ impl App {
             mute_me: self.dict.dictation.mute_me(),
         };
         let first_utterance = self.next_utterance;
-        self.next_utterance += 10_000_000;
+        self.next_utterance += crate::transcriber::UTTERANCES_PER_SESSION;
         let ctx = self.ctx.clone();
         match Session::start(cfg, engine.jobs.clone(), move || ctx.request_repaint()) {
             Ok(session) => {

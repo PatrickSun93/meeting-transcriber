@@ -9,7 +9,7 @@ use crate::audio::AudioPacket;
 use crate::audio::dsp::{Resampler, SAMPLE_RATE, interleaved_to_mono};
 use crate::chunker::ChunkerConfig;
 use crate::session::{Router, SessionConfig};
-use crate::transcriber::{ChunkJob, Job, JobQueue, Output, SpeechToText, run_job};
+use crate::transcriber::{ChunkJob, Job, JobQueue, Output, RecentText, SpeechToText, run_job};
 use crate::transcript::{Line, Speaker, Transcript};
 
 /// Reads a WAV file as 16 kHz mono.
@@ -82,8 +82,9 @@ pub fn transcribe_tracks(
     // `run_job` reports timing on this channel; offline mode does not need it.
     let (speed_tx, _speed_rx) = crossbeam_channel::unbounded();
     let mut transcript = Transcript::default();
+    let mut recent = RecentText::default();
     while let Some(Job::Chunk(job)) = queue.pop() {
-        match run_job(engine, job, &speed_tx) {
+        match run_job(engine, job, &mut recent, &speed_tx) {
             Output::Final {
                 line: Some(line),
                 utterance,

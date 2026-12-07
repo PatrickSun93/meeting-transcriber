@@ -151,6 +151,59 @@ impl SpeechToText for WhisperEngine {
     }
 }
 
+/// Utterance ids each recording session gets: a session's ids start at a
+/// multiple of this, so `utterance / UTTERANCES_PER_SESSION` tells sessions apart.
+pub const UTTERANCES_PER_SESSION: u64 = 10_000_000;
+
+/// Characters of recent text given to Whisper with each piece of a meeting.
+/// Whisper reads at most 224 prompt tokens; this stays well under that,
+/// in Chinese too, and keeps each call quick.
+const RECENT_CHARS: usize = 200;
+
+/// What was said lately in a meeting, by either side, given to Whisper as
+/// the prompt for the next piece. A meeting reaches Whisper in pieces of a
+/// few seconds; with the lines before them it gets names, terms and
+/// spelling right as dictation does. It does not choose the language:
+/// Whisper detects that from the audio alone, so a mixed-language meeting
+/// stays mixed.
+#[derive(Debug, Default)]
+pub struct RecentText {
+    session: Option<u64>,
+    lines: VecDeque<String>,
+}
+
+impl RecentText {
+    /// The prompt for a piece of `utterance`'s session, or None when that
+    /// session has said nothing yet. A new session starts empty.
+    pub fn prompt(&mut self, utterance: u64) -> Option<String> {
+        let session = utterance / UTTERANCES_PER_SESSION;
+        if self.session != Some(session) {
+            self.session = Some(session);
+            self.lines.clear();
+        }
+        if self.lines.is_empty() {
+            return None;
+        }
+        let all = self.lines.iter().map(String::as_str).collect::<Vec<_>>().join(" ");
+        let skip = all.chars().count().saturating_sub(RECENT_CHARS);
+        Some(all.chars().skip(skip).collect())
+    }
+
+    /// Adds a finished line, forgetting the oldest beyond `RECENT_CHARS`.
+    pub fn add(&mut self, text: &str) {
+        self.lines.push_back(text.to_string());
+        let mut chars: usize = self.lines.iter().map(|l| l.chars().count()).sum();
+        while self.lines.len() > 1 && chars > RECENT_CHARS {
+            chars -= self.lines.pop_front().map_or(0, |l| l.chars().count());
+        }
+    }
+}
+
+/// Whisper sometimes writes its prompt out again instead of what it heard.
+/// A result of at least this many characters that the prompt already holds
+/// is taken for that, and the piece is transcribed again without a prompt.
+const ECHO_MIN_CHARS: usize = 8;
+
 /// A piece of a meeting to transcribe.
 #[derive(Debug, Clone)]
 pub struct ChunkJob {
@@ -315,6 +368,7 @@ pub fn spawn_worker(
                 }
             };
             let mut queue = JobQueue::default();
+            let mut recent = RecentText::default();
             let mut busy = false;
             loop {
                 if queue.is_empty() {
@@ -353,7 +407,7 @@ pub fn spawn_worker(
                     waiting_seconds,
                 }));
                 notify();
-                let output = run_job(engine.as_mut(), job, &outputs);
+                let output = run_job(engine.as_mut(), job, &mut recent, &outputs);
                 if outputs.send(output).is_err() {
                     break;
                 }
@@ -363,14 +417,21 @@ pub fn spawn_worker(
         .expect("failed to start transcriber thread")
 }
 
-/// Transcribes one job. Timing for finals is sent on `outputs` as `Speed`.
-pub fn run_job(engine: &mut dyn SpeechToText, job: ChunkJob, outputs: &Sender<Output>) -> Output {
+/// Transcribes one job, with `recent` as its prompt; a final's text is then
+/// added to `recent`. Timing for finals is sent on `outputs` as `Speed`.
+pub fn run_job(
+    engine: &mut dyn SpeechToText,
+    job: ChunkJob,
+    recent: &mut RecentText,
+    outputs: &Sender<Output>,
+) -> Output {
     let ChunkJob {
         speaker,
         chunk,
         language,
     } = job;
     let started = Instant::now();
+    let prompt = recent.prompt(chunk.utterance);
     // Noise, not speech: Whisper would make words up for it.
     if engine
         .speech_seconds(&chunk.samples)
@@ -390,7 +451,14 @@ pub fn run_job(engine: &mut dyn SpeechToText, job: ChunkJob, outputs: &Sender<Ou
             },
         };
     }
-    let result = engine.transcribe(&chunk.samples, language.as_deref());
+    let language = language.as_deref();
+    let mut result = engine.transcribe_with_prompt(&chunk.samples, language, prompt.as_deref());
+    if let (Ok(r), Some(prompt)) = (&result, &prompt)
+        && clean_text(&r.text)
+            .is_some_and(|t| t.chars().count() >= ECHO_MIN_CHARS && crate::transcript::containment(&t, prompt) >= 0.95)
+    {
+        result = engine.transcribe(&chunk.samples, language);
+    }
     match (chunk.kind, result) {
         (ChunkKind::Partial, Err(e)) => Output::Error(format!("{e:#}")),
         // The speech stays in the transcript as a gap that says why, not
@@ -431,10 +499,14 @@ pub fn run_job(engine: &mut dyn SpeechToText, job: ChunkJob, outputs: &Sender<Ou
                 audio_seconds: chunk.samples.len() as f32 / SAMPLE_RATE as f32,
                 seconds: started.elapsed().as_secs_f32(),
             });
+            let text = clean_text(&r.text);
+            if let Some(text) = &text {
+                recent.add(text);
+            }
             Output::Final {
                 speaker,
                 utterance: chunk.utterance,
-                line: clean_text(&r.text).map(|text| Line {
+                line: text.map(|text| Line {
                     speaker,
                     start: chunk.start,
                     end: chunk.end(),
@@ -592,7 +664,7 @@ mod tests {
             let Job::Chunk(chunk) = job(Speaker::Me, 3, kind, 2.0) else {
                 unreachable!()
             };
-            match run_job(&mut Deaf, chunk, &tx) {
+            match run_job(&mut Deaf, chunk, &mut RecentText::default(), &tx) {
                 Output::Preview {
                     text: None,
                     utterance: 3,
@@ -624,7 +696,7 @@ mod tests {
         let Job::Chunk(chunk) = job(Speaker::Others, 7, ChunkKind::Final, 65.0) else {
             unreachable!()
         };
-        match run_job(&mut Broken, chunk, &tx) {
+        match run_job(&mut Broken, chunk, &mut RecentText::default(), &tx) {
             Output::Final {
                 speaker: Speaker::Others,
                 utterance: 7,
@@ -644,7 +716,10 @@ mod tests {
         let Job::Chunk(partial) = job(Speaker::Me, 8, ChunkKind::Partial, 70.0) else {
             unreachable!()
         };
-        assert!(matches!(run_job(&mut Broken, partial, &tx), Output::Error(_)));
+        assert!(matches!(
+            run_job(&mut Broken, partial, &mut RecentText::default(), &tx),
+            Output::Error(_)
+        ));
     }
 
     #[test]
@@ -698,6 +773,129 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// Writes out a script of answers and keeps the prompts it was given.
+    #[derive(Default)]
+    struct Scripted {
+        answers: VecDeque<&'static str>,
+        prompts: Vec<Option<String>>,
+    }
+    impl SpeechToText for Scripted {
+        fn transcribe(&mut self, samples: &[f32], language: Option<&str>) -> Result<Recognized> {
+            self.transcribe_with_prompt(samples, language, None)
+        }
+
+        fn transcribe_with_prompt(&mut self, _: &[f32], _: Option<&str>, prompt: Option<&str>) -> Result<Recognized> {
+            self.prompts.push(prompt.map(str::to_string));
+            Ok(Recognized {
+                text: self.answers.pop_front().unwrap_or_default().into(),
+                language: None,
+            })
+        }
+    }
+
+    fn chunk_job(speaker: Speaker, utterance: u64, kind: ChunkKind) -> ChunkJob {
+        let Job::Chunk(j) = job(speaker, utterance, kind, 0.0) else {
+            unreachable!()
+        };
+        j
+    }
+
+    fn final_text(output: Output) -> Option<String> {
+        match output {
+            Output::Final { line, .. } => line.map(|l| l.text),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_piece_is_prompted_with_the_meeting_so_far() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut engine = Scripted {
+            answers: [
+                "我们用 Kubernetes 部署",
+                "preview",
+                "对，Kubernetes 的配置在仓库里",
+                "Hello",
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut recent = RecentText::default();
+        run_job(
+            &mut engine,
+            chunk_job(Speaker::Others, 0, ChunkKind::Final),
+            &mut recent,
+            &tx,
+        );
+        // A preview is prompted but does not become context itself.
+        run_job(
+            &mut engine,
+            chunk_job(Speaker::Me, 1_000_000, ChunkKind::Partial),
+            &mut recent,
+            &tx,
+        );
+        run_job(
+            &mut engine,
+            chunk_job(Speaker::Me, 1_000_000, ChunkKind::Final),
+            &mut recent,
+            &tx,
+        );
+        // The next recording session starts afresh.
+        run_job(
+            &mut engine,
+            chunk_job(Speaker::Me, UTTERANCES_PER_SESSION, ChunkKind::Final),
+            &mut recent,
+            &tx,
+        );
+        let first = Some("我们用 Kubernetes 部署".to_string());
+        assert_eq!(engine.prompts, [None, first.clone(), first, None]);
+    }
+
+    #[test]
+    fn a_prompt_written_out_again_is_transcribed_again_without_it() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut engine = Scripted {
+            answers: [
+                "The budget for next quarter is approved",
+                "The budget for next quarter is approved",
+                "Yes.",
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut recent = RecentText::default();
+        run_job(
+            &mut engine,
+            chunk_job(Speaker::Others, 0, ChunkKind::Final),
+            &mut recent,
+            &tx,
+        );
+        let text = final_text(run_job(
+            &mut engine,
+            chunk_job(Speaker::Me, 1, ChunkKind::Final),
+            &mut recent,
+            &tx,
+        ));
+        assert_eq!(text.as_deref(), Some("Yes."));
+        assert_eq!(engine.prompts.len(), 3);
+        assert_eq!(engine.prompts[2], None);
+    }
+
+    #[test]
+    fn recent_text_keeps_the_newest_lines() {
+        let mut recent = RecentText::default();
+        assert_eq!(recent.prompt(0), None);
+        for i in 0..100 {
+            recent.add(&format!("line {i}"));
+        }
+        let prompt = recent.prompt(5).unwrap();
+        assert!(prompt.ends_with("line 98 line 99"), "{prompt}");
+        assert!(prompt.chars().count() <= RECENT_CHARS);
+        // One line longer than the limit keeps its end.
+        recent.add(&"字".repeat(RECENT_CHARS + 50));
+        assert_eq!(recent.prompt(5).unwrap(), "字".repeat(RECENT_CHARS));
     }
 
     #[test]
