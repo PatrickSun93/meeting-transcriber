@@ -219,10 +219,14 @@ impl App {
             return;
         }
         ui.weak(format!("{} of {total}", self.reader.current + 1));
-        if ui.small_button("⏶").on_hover_text("Previous match (⇧↩)").clicked() {
+        if ui
+            .small_button("⏶")
+            .on_hover_text("Previous match (Shift+Enter)")
+            .clicked()
+        {
             self.reader.step(false);
         }
-        if ui.small_button("⏷").on_hover_text("Next match (↩)").clicked() {
+        if ui.small_button("⏷").on_hover_text("Next match (Enter)").clicked() {
             self.reader.step(true);
         }
     }

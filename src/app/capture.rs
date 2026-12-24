@@ -19,8 +19,7 @@ use super::pins::Pins;
 use super::recording::{Finished, Recording};
 use super::scrolling::Scrolling;
 use super::thumbnails::Thumbnails;
-use super::{App, platform, theme};
-use crate::capture::annotate::Shape;
+use super::{App, platform};
 use crate::capture::files::{self, Kind, Moment};
 use crate::capture::image::Image;
 use crate::capture::raster::{self, Fonts};
@@ -148,10 +147,6 @@ pub(super) struct CaptureState {
     lines: Vec<NoteLine>,
     pub thumbnails: Thumbnails,
     pub pins: Pins,
-    /// What text drawn on screenshots is drawn in, once some is.
-    fonts: Option<Fonts>,
-    /// How many of the system's fallback fonts have been read into them.
-    fallbacks_read: usize,
 }
 
 impl CaptureState {
@@ -170,8 +165,6 @@ impl CaptureState {
             lines: Vec::new(),
             thumbnails: Thumbnails::default(),
             pins: Pins::default(),
-            fonts: None,
-            fallbacks_read: 0,
         }
     }
 
@@ -493,28 +486,10 @@ impl App {
         if picture.marks.is_empty() {
             return picture.image;
         }
-        let texts: Vec<&str> = picture
-            .marks
-            .iter()
-            .filter_map(|m| match &m.shape {
-                Shape::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let capture = &mut self.capture;
-        let fonts = capture.fonts.get_or_insert_with(Fonts::builtin);
-        // The system's fonts for other scripts, as the window has them,
-        // read only once a text needs them.
-        if !texts.iter().all(|t| fonts.covers(t)) {
-            let paths = theme::fallback_font_paths();
-            while capture.fallbacks_read < paths.len() && !texts.iter().all(|t| fonts.covers(t)) {
-                if let Ok(bytes) = std::fs::read(&paths[capture.fallbacks_read]) {
-                    fonts.add(bytes);
-                }
-                capture.fallbacks_read += 1;
-            }
-        }
-        raster::render(&picture.image, &picture.marks, fonts)
+        // The fonts the overlay showed its texts in.
+        let found = self.ctx.fonts(|fonts| self.system_fonts.used(fonts.discovered_fonts()));
+        let builtin = egui::FontDefinitions::default();
+        raster::render(&picture.image, &picture.marks, &Fonts::new(&builtin, &found))
     }
 
     /// Hands the focus back, and the window if it was hidden for the picture.

@@ -16,6 +16,9 @@ cpal = "0.18"
 crossbeam-channel = "0.5"
 dirs = "7"
 eframe = "0.37"
+# The system's fonts for Chinese and other scripts (src/app/fonts.rs).
+# Already built for eframe.
+egui_system_font_provider = "0.37"
 hound = "3"
 # Text drawn on screenshots (src/capture/raster.rs), in egui's own fonts.
 # Pure Rust, and the font reader egui's fonts used before.

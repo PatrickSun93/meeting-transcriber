@@ -166,7 +166,7 @@ impl App {
     /// Import in the sidebar: the button, or how far the import is.
     pub(super) fn import_card(&mut self, ui: &mut Ui) {
         let Some(import) = &self.import else {
-            let button = egui::Button::new("⬆  Import recording…")
+            let button = egui::Button::new("↑  Import recording…")
                 .min_size(egui::Vec2::new(ui.available_width(), 26.0))
                 .corner_radius(8);
             if ui

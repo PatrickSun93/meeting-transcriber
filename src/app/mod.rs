@@ -6,6 +6,7 @@ mod capture_settings;
 mod dictation;
 mod dictation_page;
 mod drawing;
+mod fonts;
 mod importing;
 mod library;
 mod meeting_page;
@@ -187,6 +188,7 @@ struct ModelMove {
 
 pub struct App {
     ctx: egui::Context,
+    system_fonts: Arc<fonts::SystemFonts>,
     page: Page,
     model: ModelInfo,
     language: Option<&'static str>,
@@ -259,6 +261,7 @@ impl App {
     /// item is there.
     pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         theme::apply(&cc.egui_ctx);
+        let system_fonts = fonts::SystemFonts::install(&cc.egui_ctx);
         let settings = Settings::load();
         models::set_configured_dir(settings.models_dir_path());
         let move_from = settings.models_move_from_path();
@@ -281,6 +284,7 @@ impl App {
         let capture = CaptureState::new(settings.capture.clone());
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
+            system_fonts,
             page: Page::Meeting,
             model: ModelInfo::by_id(&settings.model).unwrap_or(DEFAULT_MODEL),
             language: LANGUAGES

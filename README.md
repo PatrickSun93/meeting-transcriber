@@ -325,7 +325,7 @@ Screen recording on the Mac needs macOS 15 or later: ScreenCaptureKit writes the
 
 ## Import a recording
 
-**⬆ Import recording…** in the sidebar (or dropping the file on the window) transcribes a recording you already have: a Teams or Zoom recording, a phone's voice memo, a podcast. It becomes a new meeting, named after the file.
+**↑ Import recording…** in the sidebar (or dropping the file on the window) transcribes a recording you already have: a Teams or Zoom recording, a phone's voice memo, a podcast. It becomes a new meeting, named after the file.
 
 - **Files**: MP4, MOV, M4V, M4A, MP3, WAV, FLAC, AIFF, CAF, MKV and Ogg Vorbis; for a video, its sound. Only the first sound track is read (others are mostly another language or parts of a mix), except for files in the meetings folder, such as the app's own screen recordings, whose tracks are mixed. Opus (as in most WebM files) can't be read: convert it to MP4, M4A or MP3 first.
 - **Speakers told apart**: one recording holds everyone, so the app finds the voices first with [speakrs](https://github.com/avencera/speakrs) (pyannote's models, run in Rust on the processor, same on every system and with or without CUDA) and then sends each speaker's turns to Whisper on their own. Lines are labelled **Speaker 1**, **Speaker 2**, … in the order people first speak. The speaker models (about 33 MB) are downloaded the first time, into a `speakers` folder in the models folder.
@@ -427,7 +427,8 @@ CI builds and tests the app on an Apple Silicon runner, and attaches a zipped `.
 | `src/app/dictation_page.rs` | Dictation banners, history in the sidebar, the Dictation page and its Settings card |
 | `src/app/path_prompt.rs` | Typing a folder's path when there is no folder dialog |
 | `src/app/sidebar.rs` | Meetings / Dictation, New meeting, search, the lists, Screenshot, Settings |
-| `src/app/theme.rs` | Colours, spacing and fonts for dark and light mode |
+| `src/app/theme.rs` | Colours, spacing and text sizes for dark and light mode |
+| `src/app/fonts.rs` | The system's fonts for Chinese, Japanese, Korean and other scripts, found when first needed |
 | `src/platform/` | What differs per system: file manager, folder dialog, wording, console; for dictation the hotkey (which also watches press shortcuts such as the screenshot hotkey), pasting, sounds, the menu bar or tray item and the login item. `macos/`: Quartz event tap, ⌘V, NSStatusItem, launchd. `windows/`: keyboard hook, SendInput, Shell_NotifyIcon, the Run key. `linux/`: XInput 2 / XTest, the shortcuts portal, the `dictate` socket, a StatusNotifierItem, autostart. `shared.rs`: their plain logic (tray menu and icon, login entries, socket commands), tested on every system |
 | `src/models.rs` | Model list, folders, download and moving |
 | `src/settings.rs` | Saved settings |

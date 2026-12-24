@@ -2173,6 +2173,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs",
  "eframe",
+ "egui_system_font_provider",
  "hound",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

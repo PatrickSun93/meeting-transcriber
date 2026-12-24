@@ -4,7 +4,7 @@
 //! system's for the scripts those lack), and mosaic blocks from the
 //! picture's own pixels.
 
-use ab_glyph::{Font, FontArc, FontVec, GlyphId, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 use eframe::egui::{self, Pos2, Rect};
 use tiny_skia::{FillRule, IntSize, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -12,54 +12,30 @@ use super::annotate::{Mark, Rgba, Shape, arrow_head, mosaic_blocks};
 use super::image::Image;
 
 /// The fonts text is drawn in: each character in the first that has it.
-#[derive(Clone)]
-pub struct Fonts {
+pub struct Fonts<'a> {
     /// Each with how much larger or smaller egui shows it than its size.
-    faces: Vec<(FontArc, f32)>,
+    faces: Vec<(FontRef<'a>, f32)>,
 }
 
-impl std::fmt::Debug for Fonts {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Fonts({})", self.faces.len())
-    }
-}
-
-impl Fonts {
-    /// egui's own proportional fonts, in egui's order: Ubuntu Light, then
-    /// its icons and emoji.
-    pub fn builtin() -> Fonts {
-        let definitions = egui::FontDefinitions::default();
-        let names = definitions.families.get(&egui::FontFamily::Proportional);
+impl<'a> Fonts<'a> {
+    /// egui's own proportional fonts, in egui's order (Ubuntu Light, then
+    /// its icons and emoji), then the system's `found` for other scripts.
+    /// They are read where they are, not copied; one ab_glyph can't read is
+    /// left out.
+    pub fn new(builtin: &'a egui::FontDefinitions, found: &'a [egui::FontData]) -> Self {
+        let names = builtin.families.get(&egui::FontFamily::Proportional);
         let faces = names
             .into_iter()
             .flatten()
-            .filter_map(|name| definitions.font_data.get(name))
+            .filter_map(|name| builtin.font_data.get(name))
+            .map(|data| &**data)
+            .chain(found)
             .filter_map(|data| {
-                let bytes: &[u8] = (*data.font).as_ref();
-                let font = FontVec::try_from_vec_and_index(bytes.to_vec(), data.index).ok()?;
-                Some((FontArc::from(font), data.tweak.scale))
+                let font = FontRef::try_from_slice_and_index(data.bytes(), data.index).ok()?;
+                Some((font, data.tweak.scale))
             })
             .collect();
         Fonts { faces }
-    }
-
-    /// Adds a font file (its first face), tried after the others; false
-    /// when it is not one ab_glyph reads.
-    pub fn add(&mut self, bytes: Vec<u8>) -> bool {
-        match FontVec::try_from_vec_and_index(bytes, 0) {
-            Ok(font) => {
-                self.faces.push((FontArc::from(font), 1.0));
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// Whether some font has every character of `text` that shows.
-    pub fn covers(&self, text: &str) -> bool {
-        text.chars()
-            .filter(|c| !c.is_whitespace() && !c.is_control())
-            .all(|c| self.face_for(c).is_some())
     }
 
     /// The first font with a glyph for `c`, by its place in the list.
@@ -71,7 +47,7 @@ impl Fonts {
 /// The picture with the marks drawn on it, in the order drawn. The marks
 /// are in the picture's pixels. A mosaic takes its colours from the picture
 /// as it was, under every mark, as the overlay shows it.
-pub fn render(image: &Image, marks: &[Mark], fonts: &Fonts) -> Image {
+pub fn render(image: &Image, marks: &[Mark], fonts: &Fonts<'_>) -> Image {
     let Some(size) = IntSize::from_wh(image.width, image.height) else {
         return image.clone();
     };
@@ -178,11 +154,11 @@ fn fill_cell(pixmap: &mut Pixmap, cell: super::select::PxRect, color: Rgba) {
 /// One line of text with its top-left corner at `at`, `size` pixels to the
 /// em as egui sizes fonts, its baseline where egui puts it: the first
 /// font's ascent down.
-fn draw_text(pixmap: &mut Pixmap, fonts: &Fonts, at: Pos2, text: &str, size: f32, color: Rgba) {
+fn draw_text(pixmap: &mut Pixmap, fonts: &Fonts<'_>, at: Pos2, text: &str, size: f32, color: Rgba) {
     let Some((main, main_tweak)) = fonts.faces.first() else {
         return;
     };
-    let em = |font: &FontArc, tweak: f32| size * tweak / font.units_per_em().unwrap_or(1000.0);
+    let em = |font: &FontRef<'_>, tweak: f32| size * tweak / font.units_per_em().unwrap_or(1000.0);
     let baseline = at.y + (main.ascent_unscaled() * em(main, *main_tweak)).round();
     let mut x = at.x;
     let mut last: Option<(usize, GlyphId)> = None;
@@ -386,9 +362,13 @@ mod tests {
 
     #[test]
     fn text_is_drawn_in_its_box() {
-        let fonts = Fonts::builtin();
-        assert!(fonts.covers("Hello, world 123"));
-        assert!(!fonts.covers("你好"), "egui's fonts have no Chinese");
+        let builtin = egui::FontDefinitions::default();
+        // A file that is no font is left out.
+        let broken = [egui::FontData::from_static(b"not a font")];
+        let fonts = Fonts::new(&builtin, &broken);
+        assert_eq!(fonts.faces.len(), Fonts::new(&builtin, &[]).faces.len());
+        assert!("Hello, world 123".chars().all(|c| fonts.face_for(c).is_some()));
+        assert_eq!(fonts.face_for('你'), None, "egui's fonts have no Chinese");
         let image = white(120, 40);
         let text = mark(
             Shape::Text {
@@ -417,8 +397,7 @@ mod tests {
                 .unwrap()
         ));
 
-        // With no fonts at all nothing is drawn, and a file that is no
-        // font is turned down.
+        // With no fonts at all nothing is drawn.
         let unknown = mark(
             Shape::Text {
                 at: pos2(10.0, 8.0),
@@ -428,8 +407,6 @@ mod tests {
             20.0,
         );
         assert_eq!(render(&image, &[unknown], &Fonts { faces: Vec::new() }), image);
-        let mut more = Fonts::builtin();
-        assert!(!more.add(b"not a font".to_vec()));
     }
 
     #[test]

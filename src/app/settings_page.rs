@@ -261,7 +261,7 @@ impl App {
                 }
             }
         } else {
-            let button = egui::Button::new(format!("⬇  Download ({} MB)", model.size_mb));
+            let button = egui::Button::new(format!("↓  Download ({} MB)", model.size_mb));
             if ui.add_enabled(self.can_download(), button).clicked() {
                 self.start_download(model);
             }

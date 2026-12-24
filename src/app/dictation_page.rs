@@ -236,7 +236,7 @@ impl App {
                     self.notify("Copied".into(), None);
                 }
                 if let Some(wav) = &clip.wav {
-                    if ui.button("▶  Play").clicked() {
+                    if ui.button("Play").clicked() {
                         platform::open_file(wav);
                     }
                     if ui.button(platform::SHOW_IN_FILES).clicked() {
