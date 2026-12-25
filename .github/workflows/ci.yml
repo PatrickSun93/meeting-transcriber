@@ -201,7 +201,9 @@ jobs:
         if: env.GPU == 'true'
         shell: pwsh
         run: |
-          Invoke-WebRequest https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe -OutFile vulkan-sdk.exe
+          # Not "latest": since 1.4.370.0 came out, whisper.cpp's set_rows
+          # shaders have been missing when this build links.
+          Invoke-WebRequest https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkan_sdk.exe -OutFile vulkan-sdk.exe
           Start-Process -Wait -FilePath .\vulkan-sdk.exe -ArgumentList '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
           "VULKAN_SDK=C:\VulkanSDK" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "C:\VulkanSDK\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
