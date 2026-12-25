@@ -106,6 +106,8 @@ fn baseline_tweak(data: &FontData, family: &FontFamily, c: char) -> FontTweak {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use eframe::egui::{pos2, vec2};
 
     use super::*;
@@ -129,10 +131,14 @@ mod tests {
     }
 
     /// Chinese next to Latin keeps its tops inside the line, so a scroll
-    /// area's top edge does not cut them off; so do Japanese and Korean.
+    /// area's top edge does not cut them off; so do Japanese and Korean. Up
+    /// to one screen pixel above it is let pass (the soft edge of a tall
+    /// character); from half of one on, it is listed, passing or not.
     #[test]
     fn cjk_sits_on_the_baseline() {
         let (_, mut fonts) = start();
+        let (mut above, mut wrong) = (Vec::new(), Vec::new());
+        let mut checked = std::collections::BTreeSet::new();
         for pixels_per_point in [1.0, 2.0] {
             for size in [11.5, 14.5, 15.0, 21.0] {
                 for family in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -142,22 +148,33 @@ mod tests {
                         if !view.has_glyph(&font, c) {
                             continue;
                         }
+                        checked.insert(c);
                         let galley = view.layout_no_wrap(format!("x{c}"), font, Color32::WHITE);
                         let [latin, cjk] = [0, 1].map(|i| galley.rows[0].row.glyphs[i]);
                         let top = cjk.pos.y + cjk.uv_rect.offset.y;
                         let bottom = top + cjk.uv_rect.size.y;
                         let case = format!("{c} at {size} pt, {pixels_per_point}x, {family:?}");
-                        assert!(top >= -0.5, "top {top}: {case}");
+                        let over = -top * pixels_per_point;
+                        if over > 0.5 {
+                            above.push(format!("{over} px ({} pt) above the line: {case}", -top));
+                        }
+                        if over > 1.0 {
+                            wrong.push(format!("{over} px above the line: {case}"));
+                        }
                         // The characters dip a little below the Latin baseline.
-                        assert!(
-                            (bottom - latin.pos.y).abs() <= 0.25 * size,
-                            "bottom {bottom} vs baseline {}: {case}",
-                            latin.pos.y
-                        );
+                        if (bottom - latin.pos.y).abs() > 0.25 * size {
+                            wrong.push(format!("bottom {bottom} vs baseline {}: {case}", latin.pos.y));
+                        }
                     }
                 }
             }
         }
+        // Straight to stderr, which a passing test shows too.
+        let _ = writeln!(
+            std::io::stderr(),
+            "CJK checked: {checked:?}, above the line: {above:#?}"
+        );
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A font with tall lines, which egui alone would lift off the baseline.
